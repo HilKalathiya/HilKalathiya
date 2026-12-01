@@ -1,2 +1,3 @@
-Subsets of Lora (Cyreal) and Inter (Rasmus Andersson), both under the SIL Open Font License 1.1.
-They are embedded into the profile SVGs so the type looks the same everywhere.
+Subsets of JetBrains Mono (JetBrains), under the SIL Open Font License 1.1.
+tools/build.py subsets them again to the characters each SVG uses and embeds
+them, so the terminal looks the same in every browser.

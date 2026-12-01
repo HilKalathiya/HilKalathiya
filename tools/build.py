@@ -15,6 +15,7 @@ from xml.sax.saxutils import escape as esc
 
 import yaml
 from fontTools import subset, ttLib
+from PIL import Image, ImageFont
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 OUT = os.path.join(ROOT, "assets")
@@ -184,313 +185,383 @@ def last_stars():
 
 
 # ================================================================ fonts
-MONO = {400: "JetBrainsMono-Regular.ttf", 700: "JetBrainsMono-Bold.ttf"}
+FONTS_BY_KEY = {"mono": ("HMono", 400, "JetBrainsMono-Regular.ttf"), "monob": ("HMono", 700, "JetBrainsMono-Bold.ttf"),
+                "sans": ("HSans", 400, "Inter-400.otf"), "sansb": ("HSans", 600, "Inter-600.otf")}
 CW = 0.6  # JetBrains Mono advance width, in em
+_SANS = {}
 
 
-def font_face(text):
-    """@font-face rules with JetBrains Mono cut down to the characters used."""
-    chars = set(text) | set(" ")
+def font_face(keys, text):
+    """@font-face rules, each font cut down to the characters used."""
     out = ""
-    for w, fn in MONO.items():
+    for k in keys:
+        fam, w, fn = FONTS_BY_KEY[k]
         f = ttLib.TTFont(os.path.join(FONTS, fn), recalcTimestamp=False)
         opt = subset.Options()
         opt.layout_features, opt.hinting, opt.name_IDs, opt.notdef_outline = [], False, [], True
         s = subset.Subsetter(opt)
-        s.populate(text="".join(sorted(chars)))
+        s.populate(text="".join(sorted(set(text) | {" "})))
         s.subset(f)
         f.flavor = "woff"
         buf = io.BytesIO()
         f.save(buf)
         b64 = base64.b64encode(buf.getvalue()).decode()
-        out += f"@font-face{{font-family:'HMono';font-weight:{w};src:url(data:font/woff;base64,{b64}) format('woff')}}"
+        out += f"@font-face{{font-family:'{fam}';font-weight:{w};src:url(data:font/woff;base64,{b64}) format('woff')}}"
     return out
 
 
-# ================================================================ palette
-BG, CARD, LINE = "#0b0f14", "#0d1117", "#263040"
-INK, BODY, DIM, FAINT = "#e6edf3", "#b1bac4", "#7d8590", "#30363d"
-ACCENT = {"mint": "#3ddc97", "rose": "#f778ba", "teal": "#2dd4bf", "indigo": "#8b9cff",
-          "amber": "#f0b45b", "green": "#7ee787", "slate": "#9fb3c8"}
+def sans_w(t, size, bold=False):
+    if bold not in _SANS:
+        _SANS[bold] = ImageFont.truetype(os.path.join(FONTS, "Inter-600.otf" if bold else "Inter-400.otf"), 100)
+    return _SANS[bold].getlength(t) * size / 100
+
+
+def wrap_sans(s, px, size, bold=False):
+    words, lines, cur = str(s).split(), [], ""
+    for w in words:
+        t = (cur + " " + w).strip()
+        if sans_w(t, size, bold) > px and cur:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = t
+    return lines + [cur] if cur else lines
+
+
+# ================================================================ palette (monochrome, like a terminal)
+BG, PANEL, LINE = "#0e0e0e", "#0e0e0e", "#3a3a3a"
+INK, GREY, DIM = "#ececec", "#a3a3a3", "#6e6e6e"
+TILE = "#161616"
 STAR = "M0,-1 L0.294,-0.405 L0.951,-0.309 L0.476,0.155 L0.588,0.809 L0,0.5 L-0.588,0.809 L-0.476,0.155 L-0.951,-0.309 L-0.294,-0.405Z"
 
 
-def T(x, y, s, size, fill=INK, bold=False, anchor="start", extra=""):
-    w = ' font-weight="700"' if bold else ""
+def T(x, y, s, size, fill=INK, bold=False, anchor="start", fam="m", extra=""):
+    w = ' font-weight="700"' if bold and fam == "m" else (' font-weight="600"' if bold else "")
     a = f' text-anchor="{anchor}"' if anchor != "start" else ""
-    return f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{fill}"{w}{a}{extra}>{esc(s)}</text>'
+    c = ' class="s"' if fam == "s" else ""
+    return f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{fill}"{w}{a}{c}{extra}>{esc(str(s))}</text>'
 
 
-def wrap(s, n):
-    return textwrap.wrap(" ".join(str(s).split()), n) or [""]
-
-
-def write_svg(name, w, h, body, alt, attrs=""):
-    texts = re.findall(r">([^<]+)</", body)
-    style = (f"<style>{font_face(''.join(html.unescape(t) for t in texts))}"
-             "text{font-family:'HMono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre}</style>")
-    s = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" '
-         f'aria-label="{esc(alt, {chr(34): "&quot;"})}"{attrs}><title>{esc(alt)}</title>{style}{body}</svg>\n')
+def write_svg(name, w, h, body, alt, attrs="", rx=None):
+    mono = re.findall(r'<text(?![^>]*class="s")[^>]*>([^<]*)<', body)
+    sans = re.findall(r'<text[^>]*class="s"[^>]*>([^<]*)<', body)
+    mono_t = "".join(html.unescape(t) for t in mono)
+    sans_t = "".join(html.unescape(t) for t in sans)
+    keys, text = [], ""
+    if mono_t:
+        keys += ["mono", "monob"]
+    if sans_t:
+        keys += ["sans", "sansb"]
+    css = ""
+    if mono_t:
+        css += font_face(["mono", "monob"], mono_t)
+    if sans_t:
+        css += font_face(["sans", "sansb"], sans_t)
+    style = (f"<style>{css}text{{font-family:'HMono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre}}"
+             ".s{font-family:'HSans',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}</style>")
+    s = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 {w} {h}" '
+         f'width="{w}" height="{h}" role="img" aria-label="{esc(alt, {chr(34): "&quot;"})}"{attrs}>'
+         f'<title>{esc(alt)}</title>{style}{body}</svg>\n')
     with open(os.path.join(OUT, name + ".svg"), "w", encoding="utf-8") as f:
         f.write(s)
 
 
-# ================================================================ hero
-def helix_frames(rows=14, cols=27, n=24, accent=ACCENT["mint"]):
-    """ASCII double helix turning on its axis, one list of rows per frame."""
-    frames = []
-    mid, amp = cols // 2, 11
+# ================================================================ 3D ASCII double helix
+RAMP = " .,-~:;=!*#$@"
+
+
+def helix_points(turns=1.5, R=0.95, rt=0.24, rr=0.09, phase=2.3, rungs=10, H=3.4):
+    """Surface points (with normals) of a DNA-like double helix with rungs."""
+    pts, tmax = [], turns * 2 * math.pi
+    k = H / tmax
+
+    def c(t, ph):
+        return (R * math.cos(t + ph), k * t - H / 2, R * math.sin(t + ph))
+
+    for ph in (0.0, phase):
+        n = 420
+        for i in range(n):
+            t = tmax * i / (n - 1)
+            x, y, z = c(t, ph)
+            tx, ty, tz = -R * math.sin(t + ph), k, R * math.cos(t + ph)
+            tl = math.sqrt(tx * tx + ty * ty + tz * tz)
+            tx, ty, tz = tx / tl, ty / tl, tz / tl
+            nx, ny, nz = math.cos(t + ph), 0.0, math.sin(t + ph)
+            bx, by, bz = ty * nz - tz * ny, tz * nx - tx * nz, tx * ny - ty * nx
+            for j in range(28):
+                u = 2 * math.pi * j / 28
+                cu, su = math.cos(u), math.sin(u)
+                mx, my, mz = nx * cu + bx * su, ny * cu + by * su, nz * cu + bz * su
+                pts.append((x + rt * mx, y + rt * my, z + rt * mz, mx, my, mz))
+    for i in range(rungs):
+        t = tmax * (i + 0.5) / rungs
+        a, b = c(t, 0.0), c(t, phase)
+        d = [b[q] - a[q] for q in range(3)]
+        L = math.sqrt(sum(v * v for v in d))
+        d = [v / L for v in d]
+        n1 = (d[1] * 0 - d[2] * 1, d[2] * 0 - d[0] * 0, d[0] * 1 - d[1] * 0)
+        l1 = math.sqrt(sum(v * v for v in n1))
+        n1 = [v / l1 for v in n1]
+        n2 = (d[1] * n1[2] - d[2] * n1[1], d[2] * n1[0] - d[0] * n1[2], d[0] * n1[1] - d[1] * n1[0])
+        for s in range(60):
+            f = s / 59
+            cc = [a[q] + (b[q] - a[q]) * f for q in range(3)]
+            for j in range(14):
+                u = 2 * math.pi * j / 14
+                m = [n1[q] * math.cos(u) + n2[q] * math.sin(u) for q in range(3)]
+                pts.append((cc[0] + rr * m[0], cc[1] + rr * m[1], cc[2] + rr * m[2], *m))
+    return pts
+
+
+_PTS = []
+
+
+def helix_frame(theta, cols, rows, tilt=0.45, aspect=0.55):
+    if not _PTS:
+        _PTS.extend(helix_points())
+    ct, st, cz, sz = math.cos(theta), math.sin(theta), math.cos(tilt), math.sin(tilt)
+    lx, ly, lz = -0.5, 0.5, 0.75
+    ll = math.sqrt(lx * lx + ly * ly + lz * lz)
+    lx, ly, lz = lx / ll, ly / ll, lz / ll
+    zb = [[-1e9] * cols for _ in range(rows)]
+    out = [[" "] * cols for _ in range(rows)]
+    sc = rows / 4.2
+    for x, y, z, nx, ny, nz in _PTS:
+        x1, z1 = x * ct + z * st, -x * st + z * ct
+        nx1, nz1 = nx * ct + nz * st, -nx * st + nz * ct
+        x2, y2 = x1 * cz - y * sz, x1 * sz + y * cz
+        nx2, ny2 = nx1 * cz - ny * sz, nx1 * sz + ny * cz
+        col, row = int(cols / 2 + x2 * sc / aspect), int(rows / 2 - y2 * sc)
+        if 0 <= col < cols and 0 <= row < rows and -z1 > zb[row][col]:
+            zb[row][col] = -z1
+            lum = max(0.0, nx2 * lx + ny2 * ly - nz1 * lz)
+            out[row][col] = RAMP[1 + min(len(RAMP) - 2, int(lum * (len(RAMP) - 1)))]
+    return ["".join(r).rstrip() for r in out]
+
+
+def ascii_anim(cx, top, cols, rows, size, lh, n, dur, begin, loop, fill=INK):
+    """Frames of the turning helix, each shown in its own time slot."""
+    x0 = cx - cols * size * CW / 2
+    g = ""
     for i in range(n):
-        ph = 2 * math.pi * i / n
-        out = []
-        for r in range(rows):
-            a = r * 0.52 + ph
-            s, c = math.sin(a), math.cos(a)
-            x1, x2 = round(mid + amp * s), round(mid - amp * s)
-            line = [(" ", None)] * cols
-            if r % 2 == 0 and abs(x1 - x2) > 2:
-                for x in range(min(x1, x2) + 1, max(x1, x2)):
-                    line[x] = ("-" if abs(c) < 0.75 else "=", FAINT)
-            back, front = ((x2, "o"), (x1, "@")) if c > 0 else ((x1, "o"), (x2, "@"))
-            line[back[0]] = (".", "#1f6f4f") if abs(c) > 0.4 else ("o", "#2a9a6b")
-            line[front[0]] = ("@", accent) if abs(c) > 0.4 else ("O", accent)
-            out.append(line)
-        frames.append(out)
-    return frames
+        lines = helix_frame(2 * math.pi * i / n * (1 if loop else 0.75), cols, rows)
+        body = "".join(f'<text x="{x0:.1f}" y="{top + r * lh:.1f}" font-size="{size}" xml:space="preserve">{esc(ln)}</text>'
+                       for r, ln in enumerate(lines) if ln.strip())
+        vals = ";".join("inline" if k == i else "none" for k in range(n)) + ("" if loop else ";none")
+        rep = 'repeatCount="indefinite"' if loop else 'fill="freeze"'
+        g += (f'<g display="none">{body}<animate attributeName="display" values="{vals}" calcMode="discrete" '
+              f'begin="{begin}s" dur="{dur}s" {rep}/></g>')
+    return f'<g fill="{fill}">{g}</g>'
 
 
-def row_text(x0, y, line, cw, size):
-    """One helix row as positioned tspans (each run of one colour)."""
-    out, col = "", 0
-    while col < len(line):
-        ch, fill = line[col]
-        if fill is None:
-            col += 1
-            continue
-        run = ch
-        j = col + 1
-        while j < len(line) and line[j][1] == fill:
-            run += line[j][0]
-            j += 1
-        out += f'<tspan x="{x0 + col * cw:.1f}" fill="{fill}">{esc(run)}</tspan>'
-        col = j
-    return f'<text y="{y}" font-size="{size}">{out}</text>' if out else ""
+def fade(begin, dur=0.4, to=1, frm=0):
+    return f'<animate attributeName="opacity" from="{frm}" to="{to}" begin="{begin}s" dur="{dur}s" fill="freeze"/>'
 
 
-def typed(cid, x, y, h, text, size, begin, per=0.045):
-    """A clip rectangle that uncovers text one character at a time."""
-    cw = size * CW
-    n = len(text)
-    vals = ";".join(f"{k * cw:.1f}" for k in range(n + 1))
-    keys = ";".join(f"{k / n:.4f}" for k in range(n + 1)) if n else "0"
-    return (f'<clipPath id="{cid}"><rect x="{x}" y="{y - h}" height="{h + 8}" width="0">'
-            f'<animate attributeName="width" values="{vals}" keyTimes="{keys}" calcMode="discrete" '
-            f'begin="{begin}s" dur="{max(n * per, 0.05):.2f}s" fill="freeze"/></rect></clipPath>')
+# ================================================================ hero
+def hero(cfg):
+    W, H = 1000, 470
+    b = f'<rect width="{W}" height="{H}" rx="14" fill="{BG}"/>'
+    b += f'<clipPath id="win"><rect width="{W}" height="{H}" rx="14"/></clipPath>'
 
-
-def fade(begin, dur=0.35):
-    return f'<animate attributeName="opacity" from="0" to="1" begin="{begin}s" dur="{dur}s" fill="freeze"/>'
-
-
-def hero(cfg, footer):
-    W, H = 1000, 540
-    acc = ACCENT["mint"]
-    b = f'<rect x="1" y="1" width="{W - 2}" height="{H - 2}" rx="14" fill="{BG}" stroke="{LINE}" stroke-width="1.5"/>'
-    b += f'<clipPath id="win"><rect x="1" y="1" width="{W - 2}" height="{H - 2}" rx="14"/></clipPath>'
-    for i, col in enumerate(["#ff5f57", "#febc2e", "#28c840"]):
-        b += f'<circle cx="{24 + i * 20}" cy="22" r="6" fill="{col}"/>'
-    b += T(W / 2, 27, f"{cfg['host']}: ~", 13, DIM, anchor="middle")
-    b += f'<line x1="1" y1="44" x2="{W - 1}" y2="44" stroke="{LINE}"/>'
-
-    # 1. the command is typed
-    cmd = f"{cfg['host'].split('@')[0]} --about"
-    b += T(28, 78, "~ $", 16, acc, True)
-    b += typed("c-cmd", 72, 78, 18, cmd, 16, 0.3, 0.06)
-    b += f'<g clip-path="url(#c-cmd)">{T(72, 78, cmd, 16, INK)}</g>'
-
-    # 2. a warp through ASCII stars
+    # act 1: a warp through streaks of light, with a big turning helix
     rnd = random.Random(2027)
-    cx, cy = W / 2, 270
-    b += '<g clip-path="url(#win)">'
-    for _ in range(90):
+    cx, cy = W / 2, H / 2
+    act1 = ""
+    for _ in range(70):
         th = rnd.uniform(0, 2 * math.pi)
-        r0, r1 = rnd.uniform(4, 60), rnd.uniform(520, 760)
-        st, du = 1.0 + rnd.uniform(0, 0.9), rnd.uniform(0.9, 1.4)
-        ch = rnd.choice(".·*+.·")
-        fill = rnd.choice([INK, BODY, DIM, acc])
-        p0 = f"{cx + r0 * math.cos(th):.0f} {cy + r0 * math.sin(th) * 0.6:.0f}"
-        p1 = f"{cx + r1 * math.cos(th):.0f} {cy + r1 * math.sin(th) * 0.6:.0f}"
-        b += (f'<text font-size="{rnd.choice([12, 14, 16])}" fill="{fill}" opacity="0">{esc(ch)}'
-              f'<animateTransform attributeName="transform" type="translate" values="{p0};{p1}" '
-              f'keySplines="0.7 0 1 1" calcMode="spline" begin="{st:.2f}s" dur="{du:.2f}s" fill="freeze"/>'
-              f'<animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.8;1" '
-              f'begin="{st:.2f}s" dur="{du:.2f}s" fill="freeze"/></text>')
-    b += "</g>"
+        r0, ln = rnd.uniform(60, 220), rnd.uniform(14, 34)
+        r1 = r0 + rnd.uniform(380, 560)
+        st, du = rnd.uniform(0, 2.6), rnd.uniform(0.7, 1.2)
+        c, s = math.cos(th), math.sin(th) * 0.62
+        col = rnd.choice(["#555", "#777", "#999", "#bbb"])
+        p = lambda r: (cx + r * c, cy + r * s)
+        a0, a1, e0, e1 = p(r0), p(r0 + ln), p(r1), p(r1 + ln * 1.8)
+        act1 += (f'<line x1="{a0[0]:.0f}" y1="{a0[1]:.0f}" x2="{a1[0]:.0f}" y2="{a1[1]:.0f}" stroke="{col}" '
+                 f'stroke-width="1.4" opacity="0">'
+                 + "".join(f'<animate attributeName="{k}" from="{f:.0f}" to="{t:.0f}" begin="{st:.2f}s" dur="{du:.2f}s" '
+                           f'fill="freeze" calcMode="spline" keySplines="0.6 0 1 1"/>'
+                           for k, f, t in [("x1", a0[0], e0[0]), ("y1", a0[1], e0[1]), ("x2", a1[0], e1[0]), ("y2", a1[1], e1[1])])
+                 + f'<animate attributeName="opacity" values="0;1;0" begin="{st:.2f}s" dur="{du:.2f}s" fill="freeze"/></line>')
+    big_rows, big_lh = 32, 12.2
+    act1 += ascii_anim(cx, cy - big_rows * big_lh / 2 + 9, 66, big_rows, 11.5, big_lh, 36, 3.4, 0.1, False)
+    t2 = 3.4
+    b += f'<g clip-path="url(#win)">{act1}{fade(t2 - 0.3, 0.4, 0, 1)}</g>'
 
-    # 3. the welcome panel
-    t0 = 2.6
-    px, py, pw, ph = 24, 104, W - 48, 340
-    p = f'<rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="10" fill="{BG}" stroke="{acc}" stroke-width="1.5"/>'
-    label = f" {cfg['host']} · profile "
-    p += f'<rect x="{px + 18}" y="{py - 9}" width="{len(label) * 13 * CW:.0f}" height="18" fill="{BG}"/>'
-    p += T(px + 18, py + 5, label, 13, acc, True)
+    # act 2: the terminal
+    act2 = ""
+    for i in range(3):
+        act2 += f'<circle cx="{26 + i * 18}" cy="22" r="5.5" fill="#3d3d3d"/>'
+    act2 += T(W / 2, 27, f"~/{cfg['owner']}", 13, DIM, anchor="middle")
+    px, py, pw, ph = 22, 54, W - 44, 296
+    act2 += f'<rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="8" fill="none" stroke="{LINE}" stroke-width="1.2"/>'
+    lab = cfg["owner"]
+    act2 += f'<rect x="{px + 14}" y="{py - 8}" width="{(len(lab) + 2) * 14 * CW:.0f}" height="16" fill="{BG}"/>'
+    act2 += T(px + 14 + 14 * CW, py + 5, lab, 14, GREY)
 
-    # helix on the left, turning forever
-    frames = helix_frames()
-    n, dur = len(frames), 3.6
-    hx, hy, hs = px + 30, py + (ph - 13 * 18.5) / 2 + 5, 15
-    for i, fr in enumerate(frames):
-        rows = "".join(row_text(hx, hy + r * 18.5, line, hs * CW, hs) for r, line in enumerate(fr))
-        vals = ";".join("inline" if k == i else "none" for k in range(n))
-        p += (f'<g display="none">{rows}<animate attributeName="display" values="{vals}" calcMode="discrete" '
-              f'begin="{t0}s" dur="{dur}s" repeatCount="indefinite"/></g>')
-    p += f'<line x1="{px + 300}" y1="{py + 24}" x2="{px + 300}" y2="{py + ph - 24}" stroke="{FAINT}"/>'
+    lc = px + 166
+    act2 += T(lc, py + 40, cfg["name"], 15, INK, True, "middle")
+    act2 += ascii_anim(lc, py + 66, 34, 17, 7.6, 8.6, 36, 5.4, t2, True)
+    act2 += T(lc, py + ph - 22, cfg["where"], 13, GREY, anchor="middle")
+    act2 += f'<line x1="{px + 334}" y1="{py + 26}" x2="{px + 334}" y2="{py + ph - 22}" stroke="{LINE}"/>'
 
-    # facts on the right
-    rx_, y = px + 328, py + 56
-    nm = cfg["name"]
-    p += f'<g opacity="0">{fade(t0 + 0.2)}'
-    p += T(rx_, y, "Welcome back, ", 22, BODY) + T(rx_ + 14 * 22 * CW, y, nm, 22, acc, True)
-    p += T(rx_, y + 28, f"{cfg['title']} · {cfg['where']}", 14, DIM)
-    p += "</g>"
-    rows = [("about", cfg["about"], INK), ("wins", cfg["wins"], INK),
-            ("stack", " · ".join(cfg["stack"]), INK), ("now", cfg["now"], acc)]
-    y += 74
-    per_line = int((px + pw - 24 - (rx_ + 9 * 15 * CW)) / (15 * CW))
-    for k, (lab, val, fill) in enumerate(rows):
-        lines = wrap(val, per_line)
-        p += f'<g opacity="0">{fade(t0 + 0.45 + k * 0.18)}'
-        p += T(rx_, y, lab, 15, DIM)
-        for j, ln in enumerate(lines):
-            p += T(rx_ + 9 * 15 * CW, y + j * 22, ln, 15, fill)
-        p += "</g>"
-        y += 22 * len(lines) + 12
-    b += f'<g opacity="0">{fade(t0, 0.5)}{p}</g>'
+    rx_, y = px + 362, py + 40
+    secs = [("About", cfg["about"]), ("Stack", [" · ".join(cfg["stack"])]), ("Wins", cfg["wins"])]
+    for k, (head, lines) in enumerate(secs):
+        if k == 1:
+            act2 += f'<line x1="{rx_}" y1="{y - 12}" x2="{px + pw - 26}" y2="{y - 12}" stroke="{LINE}"/>'
+            y += 12
+        act2 += T(rx_, y, head, 14, INK, True)
+        y += 25
+        for ln in lines:
+            act2 += T(rx_, y, ln, 14, GREY)
+            y += 22
+        y += 14
 
-    # 4. the prompt waits for you
-    t1 = t0 + 1.4
     q = cfg["prompt"]
-    b += f'<g opacity="0">{fade(t1, 0.2)}'
-    b += f'<rect x="24" y="{py + ph + 18}" width="{W - 48}" height="42" rx="8" fill="none" stroke="{LINE}"/>'
-    b += T(42, py + ph + 45, "❯", 16, acc, True)
-    b += typed("c-q", 66, py + ph + 45, 18, q, 16, t1 + 0.3, 0.035)
-    b += f'<g clip-path="url(#c-q)">{T(66, py + ph + 45, q, 16, DIM)}</g>'
-    cur_x = 66 + len(q) * 16 * CW + 3
-    b += (f'<rect x="{cur_x:.1f}" y="{py + ph + 30}" width="9" height="19" fill="{acc}" opacity="0">'
-          f'<animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.5;0.5;1" calcMode="discrete" '
-          f'begin="{t1 + 0.3 + len(q) * 0.035:.2f}s" dur="1.1s" repeatCount="indefinite"/></rect>')
-    b += T(28, H - 18, footer[0], 13, DIM) + T(W - 28, H - 18, footer[1], 13, DIM, anchor="end")
-    b += "</g>"
+    by = py + ph + 20
+    act2 += f'<rect x="{px}" y="{by}" width="{pw}" height="42" rx="8" fill="none" stroke="#5a5a5a" stroke-width="1.2"/>'
+    act2 += T(px + 18, by + 26, ">", 14, INK, True)
+    act2 += T(px + 48, by + 26, f'Try "{q}"', 14, GREY)
+    cur = px + 48 + (len(q) + 6) * 14 * CW + 4
+    act2 += (f'<rect x="{cur:.0f}" y="{by + 13}" width="8" height="17" fill="{GREY}" opacity="0">'
+             f'<animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.5;0.5;1" calcMode="discrete" '
+             f'begin="{t2 + 0.6}s" dur="1.1s" repeatCount="indefinite"/></rect>')
+    act2 += T(px + 18, by + 66, cfg["hint"], 12.5, DIM)
+    b += f'<g opacity="0">{fade(t2, 0.5)}{act2}</g>'
 
-    alt = (f"A terminal. A command, {cmd}, is typed, the screen warps through ASCII stars, then a welcome panel "
-           f"for {nm}, {cfg['title']}, {cfg['where']}, with a turning ASCII DNA helix. About: {cfg['about']} "
-           f"Wins: {cfg['wins']}. Stack: {', '.join(cfg['stack'])}. Now: {cfg['now']}.")
+    alt = (f"A terminal. A warp through streaks of light and a large turning ASCII DNA helix, then a welcome panel "
+           f"for {cfg['name']}, {cfg['where']}. About: {' '.join(cfg['about'])} Stack: {', '.join(cfg['stack'])}. "
+           f"Wins: {' '.join(cfg['wins'])}.")
     write_svg("hero", W, H, b, alt)
     return alt
 
 
+# ================================================================ tile pictures
+def cover(img, w, h, crop=None):
+    if crop:
+        W0, H0 = img.size
+        img = img.crop((int(crop[0] * W0), int(crop[1] * H0), int(crop[2] * W0), int(crop[3] * H0)))
+    r = max(w / img.width, h / img.height)
+    img = img.resize((max(w, round(img.width * r)), max(h, round(img.height * r))), Image.LANCZOS)
+    l, t = (img.width - w) // 2, (img.height - h) // 2
+    return img.crop((l, t, l + w, t + h))
+
+
+def data_uri(img):
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=80, optimize=True, progressive=True)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def repo_image(repo, path):
+    try:
+        raw = subprocess.run(["git", "-C", repo.dir, "show", f"HEAD:{path}"], capture_output=True, check=True).stdout
+        return Image.open(io.BytesIO(raw))
+    except Exception as e:
+        warn(f"{repo.name}: image {path} not found ({e})")
+        return None
+
+
+def picture(t, w, h):
+    """The top part of a tile: a picture from the repo, or one drawn here."""
+    repo = t.get("_repo")
+    pic = t.get("picture") or {}
+    if pic.get("files"):  # several pictures side by side
+        ims = [repo_image(repo, f) for f in pic["files"]]
+        ims = [i for i in ims if i]
+        if ims:
+            canvas = Image.new("RGB", (w, h), "#000")
+            cw = w // len(ims)
+            for k, im in enumerate(ims):
+                canvas.paste(cover(im.convert("RGB"), cw - 4, h), (k * cw + 2, 0))
+            return f'<image x="0" y="0" width="{w}" height="{h}" href="{data_uri(canvas)}"/>'
+    if pic.get("file"):
+        im = repo_image(repo, pic["file"])
+        if im:
+            return f'<image x="0" y="0" width="{w}" height="{h}" href="{data_uri(cover(im.convert("RGB"), w, h, pic.get("crop")))}"/>'
+    kind = pic.get("draw", "blank")
+    return DRAW.get(kind, draw_blank)(w, h, t)
+
+
+def draw_blank(w, h, t):
+    return f'<rect width="{w}" height="{h}" fill="#202020"/>'
+
+
+def draw_signal(w, h, t):
+    """A 5G signal trace with flagged anomalies (MDT AI Copilot)."""
+    rnd = random.Random(5)
+    b = f'<rect width="{w}" height="{h}" fill="#1c1c1c"/>'
+    b += f'<rect x="24" y="22" width="{w - 48}" height="{h - 44}" rx="10" fill="#111"/>'
+    b += T(44, 52, "RSRP  dBm", 15, DIM)
+    b += T(w - 44, 52, "3 anomalies", 15, "#ff7b72", anchor="end")
+    pts, spikes = [], {23: -28, 41: 22, 52: -24}
+    n = 64
+    for i in range(n):
+        v = math.sin(i / 6.0) * 10 + rnd.uniform(-4, 4) + spikes.get(i, 0)
+        pts.append((44 + (w - 88) * i / (n - 1), h / 2 + 16 - v * 1.4))
+    b += f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" fill="none" stroke="#d0d0d0" stroke-width="2"/>'
+    for i in spikes:
+        x, y = pts[i]
+        b += f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="none" stroke="#ff7b72" stroke-width="2.5"/>'
+    return b
+
+
+def draw_verdicts(w, h, t):
+    """A post broken into claims, each with a sourced verdict (Misinformation AI)."""
+    b = f'<rect width="{w}" height="{h}" fill="#f4f4f2"/>'
+    rows = [("Claim 1", "False", "#d1242f", "#ffebe9"), ("Claim 2", "True", "#1a7f37", "#dafbe1"),
+            ("Claim 3", "Unverified", "#9a6700", "#fff8c5")]
+    y = 30
+    for lab, v, fg, bg in rows:
+        b += f'<rect x="28" y="{y}" width="{w - 56}" height="36" rx="8" fill="#fff" stroke="#e1e1e1"/>'
+        b += f'<rect x="44" y="{y + 14}" width="{w * 0.36:.0f}" height="8" rx="4" fill="#d6d6d6"/>'
+        cw = sans_w(v, 16, True) + 24
+        b += f'<rect x="{w - 44 - cw:.0f}" y="{y + 7}" width="{cw:.0f}" height="22" rx="11" fill="{bg}"/>'
+        b += T(w - 44 - cw / 2, y + 23, v, 16, fg, True, "middle", "s")
+        y += 46
+    return b
+
+
+DRAW = {"signal": draw_signal, "verdicts": draw_verdicts, "blank": draw_blank}
+
+
 # ================================================================ tiles
-TILE_H = 360
-TILE_W = {"wide": 846, "small": 422}
+SIZES = {"wide": (846, 380, 270), "small": (422, 300, 180)}
 
 
-def star_badge(x, y, n, size=22):
-    """Right-aligned star icon and count, ending at x."""
+def star_badge(x, y, n, size):
     s = str(n)
-    tx = x - len(s) * size * CW
-    return (f'<path d="{STAR}" transform="translate({tx - 16:.1f} {y - size * 0.35:.1f}) scale(10)" fill="{ACCENT["amber"]}"/>'
-            + T(tx, y, s, size, INK, True))
+    tx = x - sans_w(s, size, True)
+    r = size * 0.36
+    return (f'<path d="{STAR}" transform="translate({tx - r - 7:.1f} {y - size * 0.36:.1f}) scale({r:.1f})" fill="{INK}"/>'
+            + T(x, y, s, size, INK, True, "end", "s"))
 
 
-def tile(t, stars):
-    W, H = TILE_W[t["size"]], TILE_H
-    acc = ACCENT[t.get("colour", "mint")]
+def tile(t):
+    W, H, ih = SIZES[t["size"]]
     wide = t["size"] == "wide"
-    L, R = 36, W - 36
-    b = f'<rect x="6" y="6" width="{W - 12}" height="{H - 12}" rx="20" fill="{CARD}" stroke="{LINE}" stroke-width="2"/>'
-    b += f'<rect x="6" y="6" width="{W - 12}" height="5" rx="2" fill="{acc}" opacity="0.9" clip-path="url(#top)"/>'
-    b += f'<clipPath id="top"><rect x="6" y="6" width="{W - 12}" height="40" rx="20"/></clipPath>'
-
-    path = "~/" + t.get("repo", t.get("id"))
-    room = int((R - L - (90 if stars is not None else 0)) / (19 * CW))
-    if len(path) > room:
-        path = path[:room - 1] + "…"
-    b += T(L, 56, path, 19, DIM)
+    b = f'<clipPath id="card"><rect x="4" y="4" width="{W - 8}" height="{H - 8}" rx="16"/></clipPath>'
+    b += f'<g clip-path="url(#card)"><rect width="{W}" height="{H}" fill="{TILE}"/>{picture(t, W, ih)}</g>'
+    L, R = 34, W - 34
+    ts, ss = (40, 26) if wide else (30, 21)
+    ty = ih + (50 if wide else 44)
+    b += T(L, ty, t["title"], ts, INK, True, fam="s")
+    stars = t.get("stars")
     if stars is not None:
-        b += star_badge(R, 57, stars)
+        b += star_badge(R, ty, stars, ts * 0.9)
+    right = t.get("where", "")
+    sub_w = R - L - (sans_w(right, ss) + 24 if right else 0)
+    lines = wrap_sans(t["tagline"], sub_w, ss)[:2]
+    for k, ln in enumerate(lines):
+        b += T(L, ty + (40 if wide else 34) + k * (ss + 5), ln, ss, GREY, fam="s")
+    if right:
+        b += T(R, ty + (40 if wide else 34), right, ss, GREY, anchor="end", fam="s")
 
-    ts = 40 if wide else 34
-    b += T(L, 116, "❯", ts, acc, True) + T(L + 2 * ts * CW, 116, t["title"], ts, INK, True)
-
-    y = 166
-    if t.get("tagline"):
-        for ln in wrap(t["tagline"], int((R - L) / (21 * CW)))[:3]:
-            b += T(L, y, ln, 21, BODY)
-            y += 31
-
-    if t.get("pipeline"):  # steps light up one after another
-        steps, x, n = t["pipeline"], L, len(t["pipeline"])
-        y = 256
-        for i, s in enumerate(steps):
-            vals = ";".join(acc if k == i else DIM for k in range(n + 2))
-            b += (f'<text x="{x:.1f}" y="{y}" font-size="18" fill="{DIM}">{esc(s)}<animate attributeName="fill" '
-                  f'values="{vals}" calcMode="discrete" dur="{(n + 2) * 0.6:.1f}s" repeatCount="indefinite"/></text>')
-            x += len(s) * 18 * CW
-            if i < n - 1:
-                b += T(x, y, " → ", 18, FAINT)
-                x += 3 * 18 * CW
-
-    if t.get("bar"):  # one score as a filled bar out of 1.0
-        v = num(t["bar"]["value"])
-        lab = t["bar"]["label"]
-        y = 256
-        b += T(L, y, lab, 18, DIM)
-        bx, bw = L + (len(lab) + 2) * 18 * CW, 380
-        b += f'<rect x="{bx:.0f}" y="{y - 14}" width="{bw}" height="16" rx="3" fill="{FAINT}"/>'
-        b += (f'<rect x="{bx:.0f}" y="{y - 14}" width="0" height="16" rx="3" fill="{acc}">'
-              f'<animate attributeName="width" from="0" to="{bw * min(v, 1):.0f}" begin="0.3s" dur="1.2s" '
-              f'calcMode="spline" keySplines="0.2 0.8 0.2 1" fill="freeze"/></rect>')
-        b += T(bx + bw + 14, y, t["bar"]["value"], 18, INK, True)
-
-    if t.get("lines"):  # recognition
-        y = 170
-        for big, text in t["lines"]:
-            b += T(L, y, big, 26, acc, True) + T(L + 11 * 26 * CW, y, text, 20, BODY)
-            y += 50
-
-    # bottom row: live stats on the left, language or call to action on the right
-    yb = H - 46
-    x = L
-    stats = t.get("stats") or []
-    for s in stats[: 3 if wide else 1]:
-        v, lab = str(s["value"]), s["label"]
-        b += T(x, yb, v, 26, acc, True)
-        x += (len(v) + 0.6) * 26 * CW
-        b += T(x, yb, lab, 19, DIM)
-        x += (len(lab) + 2.5) * 19 * CW
-    if t.get("lang"):
-        lx = R - len(t["lang"]) * 19 * CW
-        b += f'<circle cx="{lx - 16:.1f}" cy="{yb - 6}" r="7" fill="{acc}"/>' + T(R, yb, t["lang"], 19, BODY, anchor="end")
-    if t.get("cta"):
-        b += T(R, yb, t["cta"], 22, acc, True, anchor="end")
-
-    bits = [f"{t['title']}: {t.get('tagline', '')}".strip()]
-    if t.get("lines"):
-        bits.append(" ".join(f"{a}, {c}." for a, c in t["lines"]))
-    if t.get("bar"):
-        bits.append(f"{t['bar']['label']} {t['bar']['value']}.")
-    bits += [f"{s['value']} {s['label']}." for s in stats]
-    if stars is not None:
-        bits.append(f"{stars} star{'s' if stars != 1 else ''}.")
-    alt = " ".join(bits)
+    alt = f"{t['title']}: {t['tagline']}" + (f" {stars} star{'s' if stars != 1 else ''}." if stars is not None else "")
     attrs = f' data-stars="{stars}"' if stars is not None else ""
     write_svg("tile-" + t["key"], W, H, b, alt, attrs)
     return alt
-
-
-def num(s, default=0.0):
-    m = re.search(r"-?\d+(?:\.\d+)?", str(s).replace(",", ""))
-    return float(m.group()) if m else default
 
 
 # ================================================================ README
@@ -507,23 +578,16 @@ def main():
     tiles = []
     for e in cfg["projects"]:
         p = load_project(e, cfg["owner"], args.offline)
+        p["_repo"] = Repo(cfg["owner"], p["repo"], offline=True)
         p["key"] = p["repo"].lower()
         s = fetch_stars(cfg["owner"], p["repo"], args.offline)
         p["stars"] = s if s is not None else prev.get(p["key"], 0)
         tiles.append(p)
-    for x in cfg.get("extra", []):
-        x = {**x, "key": x["id"], "stars": None}
-        at = next((i for i, t in enumerate(tiles) if x["after"] in (t.get("repo"), t.get("id"))), len(tiles) - 1)
-        tiles.insert(at + 1, x)
 
-    repos = [t for t in tiles if t.get("repo")]
-    total = sum(t["stars"] for t in repos)
-    latest = max(repos, key=lambda t: dt.datetime.strptime(t["updated"], "%d %b %Y"))["updated"]
-    footer = (f"● {len(repos)} projects · {total} stars", f"last push {latest}")
-    hero_alt = hero(cfg, footer)
+    hero_alt = hero(cfg)
 
     def img(t):
-        alt = esc(tile(t, t["stars"]), {'"': "&quot;"})
+        alt = esc(tile(t), {'"': "&quot;"})
         w = 423 if t["size"] == "wide" else 211
         return f'<a href="{t.get("url")}"><img src="assets/tile-{t["key"]}.svg" width="{w}" alt="{alt}"></a>'
 
@@ -535,7 +599,7 @@ def main():
     with open(os.path.join(ROOT, "README.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(md))
 
-    print(f"built {len(os.listdir(OUT))} assets for {len(repos)} projects; {len(WARNINGS)} warning(s)")
+    print(f"built {len(os.listdir(OUT))} assets for {len(tiles)} projects; {len(WARNINGS)} warning(s)")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:

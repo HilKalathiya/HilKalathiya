@@ -23,21 +23,24 @@
 # A project can also own its tile: put a `.github/showcase.yml` in that
 # repository with any of the project keys below, and it overrides what is here.
 #
-# Tiles: `size: wide` is twice as wide as `size: small`. Rows must add up to
-# four small widths (wide + wide, small x4, small + wide + small, ...).
+# Tiles: `size: wide` is twice as wide as `size: small`; two wide tiles or
+# four small ones fill a row. `picture` is the image on top of a tile:
+#   file: path/in/the/repo.png  (crop: [left, top, right, bottom] as fractions)
+#   files: [a.jpg, b.jpg, c.jpg]  pictures side by side
+#   draw: signal | verdicts       drawn by tools/build.py
 
 owner: HilKalathiya
 name: Hil Kalathiya
-host: hil@pdeu
 where: Gandhinagar, India
-title: B.Tech ICT at PDEU, class of 2027
-about: >-
-  Machine learning for healthcare and data systems. I build AI that has to be
-  right, from drug-approval dossiers to capsule-endoscopy imaging.
-wins: Smart India Hackathon, Top 25 in 2024 and again in 2025
+about:
+  - B.Tech ICT at PDEU, class of 2027.
+  - Machine learning for healthcare and data systems.
+  - Looking for ML internships, 2026–27.
 stack: [Python, PyTorch, FastAPI, LangGraph, PostgreSQL, Next.js]
-now: Looking for machine learning internships, 2026–27
-prompt: open eCTD-Compilation-Audit-Platform
+wins:
+  - Smart India Hackathon · Top 25 · 2024 and 2025
+prompt: grade this capsule video for Crohn's lesions
+hint: "/projects to see what I've built"
 
 links:
   - [Portfolio, "https://potfolio-three-coral.vercel.app/"]
@@ -48,96 +51,47 @@ projects:
 
   - repo: eCTD-Compilation-Audit-Platform
     size: wide
-    colour: mint
     title: eCTD Audit Platform
-    tagline: >-
-      Drafts and audits drug-approval dossiers. The model never writes
-      a number: every value traces back to a verified fact.
-    stats:
-      - value: {$count: '^\s*def test_', glob: 'tests/test_*.py', format: "{:,}", fallback: "643"}
-        label: tests
-      - value: {$match: 'numbers (\d+) == placements', file: STATE.md, format: "{:,}", fallback: "3,589"}
-        label: traced numbers
-      - value: {$match: '## \S+ — T-0*(\d+) done', file: STATE.md, fallback: "59"}
-        label: tasks shipped
-    pipeline: [extract, validate, store, compute, write, check, sign]
-    lang: Python
+    tagline: AI that drafts drug dossiers, never the numbers
+    where: Python
+    picture: {file: "Claude outputs/1_cover.png", crop: [0, 0.12, 1, 0.76]}
 
   - repo: Crohn-Disease-Early-Prediction
     size: wide
-    colour: rose
     title: CrohnSight
-    tagline: >-
-      Finds and grades Crohn's lesions in capsule-endoscopy video and shows
-      where the model looks. Runs offline on a CPU.
-    bar:
-      label: lesion AUROC
-      value: {$match: 'Lesion vs normal AUROC \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.992"}
-    stats:
-      - value: {$match: 'accuracy \(cross-fitted threshold\) \| \*\*([\d.]+%)\*\*', file: README.md, fallback: "96.7%"}
-        label: accuracy
-      - value: {$match: 'quadratic weighted kappa \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.94"}
-        label: severity kappa
-    lang: PyTorch
+    tagline: ["Crohn's lesions in capsule video, AUROC ",
+              {$match: 'Lesion vs normal AUROC \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.992"}]
+    where: PyTorch
+    picture:
+      files: [app/samples/capsule/kvasir_ulcer_48492.jpg, app/samples/capsule/kvasir_erythema_35617.jpg,
+              app/samples/capsule/kvasir_erosion_28920.jpg]
 
   - repo: HospitalOps-AI
     size: small
-    colour: teal
     title: HospitalOps AI
-    tagline: Bed capacity, ICU forecasts and a MILP surge planner.
-    stats:
-      - value: {$match: '(\d+) backend tests pass', file: README.md, fallback: "159"}
-        label: tests
-    lang: FastAPI
+    tagline: Bed capacity and ICU forecasts
+    picture: {file: design-reference/hospitalops_craft_v2/overview.png, crop: [0.12, 0.0, 0.8, 0.42]}
 
   - repo: open-env-nuclei
     size: small
-    colour: indigo
     title: OpenEnv
-    tagline: An RL agent cleans dirty tables. PPO matches the expert.
-    stats:
-      - value: {$cell: '^rl-ppo', col: 3, pick: 0, file: README.md, fallback: "0.967"}
-        label: score
-    lang: RL
+    tagline: An RL agent that cleans dirty tables
+    picture: {file: docs/benchmarks/scores.png, crop: [0.08, 0.1, 0.98, 0.72]}
 
   - repo: MDT-AI-Copilot
     size: small
-    colour: amber
     title: MDT Copilot
-    tagline: Anomalies, forecasts and a chat assistant over 5G data.
-    lang: LangGraph
+    tagline: Anomaly alerts on 5G data
+    picture: {draw: signal}
 
   - repo: misinformation_ai_hil
     size: small
-    colour: green
     title: Misinfo AI
-    tagline: Two agents research a post and return sourced verdicts.
-    lang: CrewAI
+    tagline: Fact-checks a post, claim by claim
+    picture: {draw: verdicts}
 
   - repo: IoT-Workshop-hackethon
     size: small
-    colour: slate
     title: Senso Gown
-    tagline: A sensor gown that streams vitals and sends SMS alerts.
-    lang: ESP8266
-
-# Tiles that are not repositories. `after` places them after that repo's tile.
-extra:
-  - id: recognition
-    after: IoT-Workshop-hackethon
-    size: wide
-    colour: amber
-    title: Recognition
-    url: "https://www.linkedin.com/in/hil-kalathiya-47679331b"
-    lines:
-      - [Top 25, "Smart India Hackathon, 2024 and 2025"]
-      - [Elite, "NPTEL, Deep Learning"]
-      - [Certified, "ISRO-IIRS, AI and ML"]
-  - id: portfolio
-    after: recognition
-    size: small
-    colour: mint
-    title: Portfolio
-    tagline: Everything else I have built, in one place.
-    url: "https://potfolio-three-coral.vercel.app/"
-    cta: open ↗
+    tagline: A hospital gown that streams vitals
+    picture: {file: docs/prototype-sensors.jpg}

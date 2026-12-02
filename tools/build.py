@@ -3,18 +3,19 @@
 
 For every project listed in showcase.yml it makes a light treeless clone of the
 repository, reads the values the config points at (README numbers, commit
-count, last-update date, test counts...), draws the figures as self-contained
-SVGs (light + dark, fonts embedded) and writes README.md.
+count, last-update date, test counts...), draws a terminal-style hero and one
+tile per project as self-contained SVGs (font embedded) and writes README.md.
 
 Run:  python3 tools/build.py              (clones into .cache/)
       python3 tools/build.py --offline    (reuse .cache/ without fetching)
 """
-import argparse, base64, datetime as dt, fnmatch, glob, io, math, os, re, subprocess, sys, textwrap
+import argparse, base64, datetime as dt, fnmatch, glob, html, io, json, math, os, random, re, subprocess, sys, textwrap
+import urllib.request
 from xml.sax.saxutils import escape as esc
 
 import yaml
-from fontTools import ttLib
-from PIL import ImageFont
+from fontTools import subset, ttLib
+from PIL import Image, ImageFont
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 OUT = os.path.join(ROOT, "assets")
@@ -154,544 +155,451 @@ def load_project(entry, owner, offline):
     return p
 
 
-# ================================================================ fonts + type
-def _woff(path):
-    f = ttLib.TTFont(path, recalcTimestamp=False)
-    f.flavor = "woff"
-    buf = io.BytesIO()
-    f.save(buf)
-    return base64.b64encode(buf.getvalue()).decode()
+
+# ================================================================ stars
+def fetch_stars(owner, name, offline):
+    """Live star count from the GitHub API, or None if it can't be read."""
+    if offline:
+        return None
+    req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{name}",
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "profile-build"})
+    tok = os.environ.get("GITHUB_TOKEN")
+    if tok:
+        req.add_header("Authorization", f"Bearer {tok}")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return int(json.load(r)["stargazers_count"])
+    except Exception as e:
+        warn(f"{name}: could not read stars ({e}); keeping the last known count")
+        return None
 
 
-FONT_FILES = {"lora600": ("PLora", 600, "Lora-600.ttf"), "lora400": ("PLora", 400, "Lora-400.ttf"),
-              "inter400": ("PInter", 400, "Inter-400.otf"), "inter600": ("PInter", 600, "Inter-600.otf")}
-_B64 = {}
-
-
-def font_face(used):
-    out = ""
-    for k in used:
-        fam, w, fn = FONT_FILES[k]
-        if k not in _B64:
-            _B64[k] = _woff(os.path.join(FONTS, fn))
-        out += f"@font-face{{font-family:'{fam}';font-weight:{w};src:url(data:font/woff;base64,{_B64[k]}) format('woff')}}\n"
+def last_stars():
+    """Star counts written into the previous build's tiles, used as fallback."""
+    out = {}
+    for f in glob.glob(os.path.join(OUT, "tile-*.svg")):
+        m = re.search(r'data-stars="(\d+)"', open(f, encoding="utf-8").read())
+        if m:
+            out[os.path.basename(f)[5:-4]] = int(m.group(1))
     return out
 
 
-_F = {}
+# ================================================================ fonts
+FONTS_BY_KEY = {"mono": ("HMono", 400, "JetBrainsMono-Regular.ttf"), "monob": ("HMono", 700, "JetBrainsMono-Bold.ttf"),
+                "sans": ("HSans", 400, "Inter-400.otf"), "sansb": ("HSans", 600, "Inter-600.otf")}
+CW = 0.6  # JetBrains Mono advance width, in em
+_SANS = {}
 
 
-def tw(t, size, bold=False):
-    k = bold
-    if k not in _F:
-        _F[k] = ImageFont.truetype(os.path.join(FONTS, "Inter-600.otf" if bold else "Inter-400.otf"), 100)
-    return _F[k].getlength(t) * size / 100
+def font_face(keys, text):
+    """@font-face rules, each font cut down to the characters used."""
+    out = ""
+    for k in keys:
+        fam, w, fn = FONTS_BY_KEY[k]
+        f = ttLib.TTFont(os.path.join(FONTS, fn), recalcTimestamp=False)
+        opt = subset.Options()
+        opt.layout_features, opt.hinting, opt.name_IDs, opt.notdef_outline = [], False, [], True
+        s = subset.Subsetter(opt)
+        s.populate(text="".join(sorted(set(text) | {" "})))
+        s.subset(f)
+        f.flavor = "woff"
+        buf = io.BytesIO()
+        f.save(buf)
+        b64 = base64.b64encode(buf.getvalue()).decode()
+        out += f"@font-face{{font-family:'{fam}';font-weight:{w};src:url(data:font/woff;base64,{b64}) format('woff')}}"
+    return out
 
 
-def wrap_px(s, px, size, bold=False):
-    """Wrap text to a pixel width (Inter metrics)."""
-    words, lines, cur = s.split(), [], ""
+def sans_w(t, size, bold=False):
+    if bold not in _SANS:
+        _SANS[bold] = ImageFont.truetype(os.path.join(FONTS, "Inter-600.otf" if bold else "Inter-400.otf"), 100)
+    return _SANS[bold].getlength(t) * size / 100
+
+
+def wrap_sans(s, px, size, bold=False):
+    words, lines, cur = str(s).split(), [], ""
     for w in words:
         t = (cur + " " + w).strip()
-        if tw(t, size, bold) > px and cur:
+        if sans_w(t, size, bold) > px and cur:
             lines.append(cur)
             cur = w
         else:
             cur = t
-    if cur:
-        lines.append(cur)
-    return lines
+    return lines + [cur] if cur else lines
 
 
-# ================================================================ themes
-THEMES = {
-    "light": dict(ink="#1f2328", body="#454d57", mute="#656d76", rule="#d0d7de",
-                  faint="#eaeef2", accent="#0b7285", bg="#ffffff"),
-    "dark": dict(ink="#e6edf3", body="#b6bec7", mute="#8b949e", rule="#30363d",
-                 faint="#21262d", accent="#3bc9db", bg="#0d1117"),
-}
-PALS = {
- "rose":   {"light": dict(bg="#fbeff1", accent="#b8234f", faint="#f2d9de", rule="#e3bcc5"), "dark": dict(bg="#271a1f", accent="#ff8fa8", faint="#3a2830", rule="#55383f")},
- "teal":   {"light": dict(bg="#e6f3f5", accent="#0b7285", faint="#cbe4e8", rule="#a9cfd6"), "dark": dict(bg="#11252a", accent="#3bc9db", faint="#1d3a41", rule="#2c5560")},
- "indigo": {"light": dict(bg="#ecedfc", accent="#4547c9", faint="#d5d7f6", rule="#b7baee"), "dark": dict(bg="#1a1b36", accent="#a5a9ff", faint="#2a2c52", rule="#40437a")},
- "amber":  {"light": dict(bg="#fdf1dc", accent="#a65a00", faint="#f3dfb9", rule="#e3c88f"), "dark": dict(bg="#2a2112", accent="#ffc266", faint="#3d3119", rule="#5a4824")},
- "green":  {"light": dict(bg="#e7f5ea", accent="#247a37", faint="#cde8d3", rule="#a8d3b1"), "dark": dict(bg="#14261a", accent="#6fd58a", faint="#1f3b27", rule="#2e5a3b")},
- "slate":  {"light": dict(bg="#eceff3", accent="#3d4b5c", faint="#d9dfe6", rule="#bcc5cf"), "dark": dict(bg="#1c2128", accent="#a9b7c8", faint="#2b323b", rule="#404a56")},
-}
-STRAND = {"rose": "#ff8fa8", "teal": "#3bc9db", "indigo": "#a5a9ff", "amber": "#ffc266", "green": "#6fd58a", "slate": "#a9b7c8"}
-# the lead panel is dark in both themes, like the header
-LEAD = dict(bg="#0e1726", ink="#ffffff", body="#c6d0db", mute="#8d9bab", rule="#26354a", faint="#17233a",
-            accent="#7cc4ff", model="#ffc266", code="#3bc9db", person="#ff8fa8")
-PAD = 28
-W_IN = 880
-
-SERIF = "'PLora',Lora,Georgia,'Times New Roman',serif"
-SANS = "'PInter',Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif"
+# ================================================================ palette (monochrome, like a terminal)
+BG, PANEL, LINE = "#0e0e0e", "#0e0e0e", "#3a3a3a"
+INK, GREY, DIM = "#ececec", "#a3a3a3", "#6e6e6e"
+TILE = "#161616"
+STAR = "M0,-1 L0.294,-0.405 L0.951,-0.309 L0.476,0.155 L0.588,0.809 L0,0.5 L-0.588,0.809 L-0.476,0.155 L-0.951,-0.309 L-0.294,-0.405Z"
 
 
-def PAL(theme, key):
-    c = dict(THEMES[theme])
-    c.update(PALS[key][theme])
-    return c
-
-
-def svg(name, theme, w, h, body, used, title, c, pad=0, rx=20):
-    if pad:
-        body = (f'<rect width="{w+2*pad}" height="{h+2*pad}" rx="{rx}" fill="{c["bg"]}"/>'
-                f'<g transform="translate({pad},{pad})">{body}</g>')
-        w, h = w + 2 * pad, h + 2 * pad
-    doc = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0f}" height="{h:.0f}" viewBox="0 0 {w:.0f} {h:.0f}" role="img" aria-label="{esc(title)}">
-<style>
-{font_face(used)}
-text{{font-family:{SANS};fill:{c["ink"]}}}
-.serif{{font-family:{SERIF}}}
-.b{{font-weight:600}}
-.body{{fill:{c["body"]}}}
-.mute{{fill:{c["mute"]}}}
-.acc{{fill:{c["accent"]}}}
-</style>
-{body}
-</svg>'''
-    with open(os.path.join(OUT, f"{name}-{theme}.svg"), "w", encoding="utf-8") as f:
-        f.write(doc)
-    return f"{name}-{theme}.svg"
-
-
-def T(x, y, s, size=15, cls="", anchor="start", extra=""):
+def T(x, y, s, size, fill=INK, bold=False, anchor="start", fam="m", extra=""):
+    w = ' font-weight="700"' if bold and fam == "m" else (' font-weight="600"' if bold else "")
     a = f' text-anchor="{anchor}"' if anchor != "start" else ""
-    return f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" class="{cls}"{a} {extra}>{esc(str(s))}</text>'
+    c = ' class="s"' if fam == "s" else ""
+    return f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{fill}"{w}{a}{c}{extra}>{esc(str(s))}</text>'
 
 
-def para_px(x, y, s, px, size=15, lh=23, cls="body"):
-    lines = wrap_px(s, px, size)
-    return "".join(T(x, y + i * lh, ln, size, cls) for i, ln in enumerate(lines)), len(lines)
+def write_svg(name, w, h, body, alt, attrs="", rx=None):
+    mono = re.findall(r'<text(?![^>]*class="s")[^>]*>([^<]*)<', body)
+    sans = re.findall(r'<text[^>]*class="s"[^>]*>([^<]*)<', body)
+    mono_t = "".join(html.unescape(t) for t in mono)
+    sans_t = "".join(html.unescape(t) for t in sans)
+    keys, text = [], ""
+    if mono_t:
+        keys += ["mono", "monob"]
+    if sans_t:
+        keys += ["sans", "sansb"]
+    css = ""
+    if mono_t:
+        css += font_face(["mono", "monob"], mono_t)
+    if sans_t:
+        css += font_face(["sans", "sansb"], sans_t)
+    style = (f"<style>{css}text{{font-family:'HMono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre}}"
+             ".s{font-family:'HSans',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}</style>")
+    s = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 {w} {h}" '
+         f'width="{w}" height="{h}" role="img" aria-label="{esc(alt, {chr(34): "&quot;"})}"{attrs}>'
+         f'<title>{esc(alt)}</title>{style}{body}</svg>\n')
+    with open(os.path.join(OUT, name + ".svg"), "w", encoding="utf-8") as f:
+        f.write(s)
 
 
-def num(s, default=0.0):
+# ================================================================ 3D ASCII double helix
+RAMP = " .,-~:;=!*#$@"
+
+
+def helix_points(turns=1.5, R=0.95, rt=0.24, rr=0.09, phase=2.3, rungs=10, H=3.4):
+    """Surface points (with normals) of a DNA-like double helix with rungs."""
+    pts, tmax = [], turns * 2 * math.pi
+    k = H / tmax
+
+    def c(t, ph):
+        return (R * math.cos(t + ph), k * t - H / 2, R * math.sin(t + ph))
+
+    for ph in (0.0, phase):
+        n = 420
+        for i in range(n):
+            t = tmax * i / (n - 1)
+            x, y, z = c(t, ph)
+            tx, ty, tz = -R * math.sin(t + ph), k, R * math.cos(t + ph)
+            tl = math.sqrt(tx * tx + ty * ty + tz * tz)
+            tx, ty, tz = tx / tl, ty / tl, tz / tl
+            nx, ny, nz = math.cos(t + ph), 0.0, math.sin(t + ph)
+            bx, by, bz = ty * nz - tz * ny, tz * nx - tx * nz, tx * ny - ty * nx
+            for j in range(28):
+                u = 2 * math.pi * j / 28
+                cu, su = math.cos(u), math.sin(u)
+                mx, my, mz = nx * cu + bx * su, ny * cu + by * su, nz * cu + bz * su
+                pts.append((x + rt * mx, y + rt * my, z + rt * mz, mx, my, mz))
+    for i in range(rungs):
+        t = tmax * (i + 0.5) / rungs
+        a, b = c(t, 0.0), c(t, phase)
+        d = [b[q] - a[q] for q in range(3)]
+        L = math.sqrt(sum(v * v for v in d))
+        d = [v / L for v in d]
+        n1 = (d[1] * 0 - d[2] * 1, d[2] * 0 - d[0] * 0, d[0] * 1 - d[1] * 0)
+        l1 = math.sqrt(sum(v * v for v in n1))
+        n1 = [v / l1 for v in n1]
+        n2 = (d[1] * n1[2] - d[2] * n1[1], d[2] * n1[0] - d[0] * n1[2], d[0] * n1[1] - d[1] * n1[0])
+        for s in range(60):
+            f = s / 59
+            cc = [a[q] + (b[q] - a[q]) * f for q in range(3)]
+            for j in range(14):
+                u = 2 * math.pi * j / 14
+                m = [n1[q] * math.cos(u) + n2[q] * math.sin(u) for q in range(3)]
+                pts.append((cc[0] + rr * m[0], cc[1] + rr * m[1], cc[2] + rr * m[2], *m))
+    return pts
+
+
+_PTS = []
+
+
+def helix_frame(theta, cols, rows, tilt=0.45, aspect=0.55):
+    if not _PTS:
+        _PTS.extend(helix_points())
+    ct, st, cz, sz = math.cos(theta), math.sin(theta), math.cos(tilt), math.sin(tilt)
+    lx, ly, lz = -0.5, 0.5, 0.75
+    ll = math.sqrt(lx * lx + ly * ly + lz * lz)
+    lx, ly, lz = lx / ll, ly / ll, lz / ll
+    zb = [[-1e9] * cols for _ in range(rows)]
+    out = [[" "] * cols for _ in range(rows)]
+    sc = rows / 4.2
+    for x, y, z, nx, ny, nz in _PTS:
+        x1, z1 = x * ct + z * st, -x * st + z * ct
+        nx1, nz1 = nx * ct + nz * st, -nx * st + nz * ct
+        x2, y2 = x1 * cz - y * sz, x1 * sz + y * cz
+        nx2, ny2 = nx1 * cz - ny * sz, nx1 * sz + ny * cz
+        col, row = int(cols / 2 + x2 * sc / aspect), int(rows / 2 - y2 * sc)
+        if 0 <= col < cols and 0 <= row < rows and -z1 > zb[row][col]:
+            zb[row][col] = -z1
+            lum = max(0.0, nx2 * lx + ny2 * ly - nz1 * lz)
+            out[row][col] = RAMP[1 + min(len(RAMP) - 2, int(lum * (len(RAMP) - 1)))]
+    return ["".join(r).rstrip() for r in out]
+
+
+def ascii_anim(cx, top, cols, rows, size, lh, n, dur, begin, loop, fill=INK):
+    """Frames of the turning helix, each shown in its own time slot."""
+    x0 = cx - cols * size * CW / 2
+    g = ""
+    for i in range(n):
+        lines = helix_frame(2 * math.pi * i / n * (1 if loop else 0.75), cols, rows)
+        body = "".join(f'<text x="{x0:.1f}" y="{top + r * lh:.1f}" font-size="{size}" xml:space="preserve">{esc(ln)}</text>'
+                       for r, ln in enumerate(lines) if ln.strip())
+        vals = ";".join("inline" if k == i else "none" for k in range(n)) + ("" if loop else ";none")
+        rep = 'repeatCount="indefinite"' if loop else 'fill="freeze"'
+        g += (f'<g display="none">{body}<animate attributeName="display" values="{vals}" calcMode="discrete" '
+              f'begin="{begin}s" dur="{dur}s" {rep}/></g>')
+    return f'<g fill="{fill}">{g}</g>'
+
+
+def fade(begin, dur=0.4, to=1, frm=0):
+    return f'<animate attributeName="opacity" from="{frm}" to="{to}" begin="{begin}s" dur="{dur}s" fill="freeze"/>'
+
+
+# ================================================================ hero
+def hero(cfg):
+    W, H = 1000, 470
+    b = f'<rect width="{W}" height="{H}" rx="14" fill="{BG}"/>'
+    b += f'<clipPath id="win"><rect width="{W}" height="{H}" rx="14"/></clipPath>'
+
+    # act 1: a warp through streaks of light, with a big turning helix
+    rnd = random.Random(2027)
+    cx, cy = W / 2, H / 2
+    act1 = ""
+    for _ in range(70):
+        th = rnd.uniform(0, 2 * math.pi)
+        r0, ln = rnd.uniform(60, 220), rnd.uniform(14, 34)
+        r1 = r0 + rnd.uniform(380, 560)
+        st, du = rnd.uniform(0, 2.6), rnd.uniform(0.7, 1.2)
+        c, s = math.cos(th), math.sin(th) * 0.62
+        col = rnd.choice(["#555", "#777", "#999", "#bbb"])
+        p = lambda r: (cx + r * c, cy + r * s)
+        a0, a1, e0, e1 = p(r0), p(r0 + ln), p(r1), p(r1 + ln * 1.8)
+        act1 += (f'<line x1="{a0[0]:.0f}" y1="{a0[1]:.0f}" x2="{a1[0]:.0f}" y2="{a1[1]:.0f}" stroke="{col}" '
+                 f'stroke-width="1.4" opacity="0">'
+                 + "".join(f'<animate attributeName="{k}" from="{f:.0f}" to="{t:.0f}" begin="{st:.2f}s" dur="{du:.2f}s" '
+                           f'fill="freeze" calcMode="spline" keySplines="0.6 0 1 1"/>'
+                           for k, f, t in [("x1", a0[0], e0[0]), ("y1", a0[1], e0[1]), ("x2", a1[0], e1[0]), ("y2", a1[1], e1[1])])
+                 + f'<animate attributeName="opacity" values="0;1;0" begin="{st:.2f}s" dur="{du:.2f}s" fill="freeze"/></line>')
+    big_rows, big_lh = 32, 12.2
+    act1 += ascii_anim(cx, cy - big_rows * big_lh / 2 + 9, 66, big_rows, 11.5, big_lh, 36, 3.4, 0.1, False)
+    t2 = 3.4
+    b += f'<g clip-path="url(#win)">{act1}{fade(t2 - 0.3, 0.4, 0, 1)}</g>'
+
+    # act 2: the terminal
+    act2 = ""
+    for i in range(3):
+        act2 += f'<circle cx="{26 + i * 18}" cy="22" r="5.5" fill="#3d3d3d"/>'
+    act2 += T(W / 2, 27, f"~/{cfg['owner']}", 13, DIM, anchor="middle")
+    px, py, pw, ph = 22, 54, W - 44, 296
+    act2 += f'<rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="8" fill="none" stroke="{LINE}" stroke-width="1.2"/>'
+    lab = cfg["owner"]
+    act2 += f'<rect x="{px + 14}" y="{py - 8}" width="{(len(lab) + 2) * 14 * CW:.0f}" height="16" fill="{BG}"/>'
+    act2 += T(px + 14 + 14 * CW, py + 5, lab, 14, GREY)
+
+    lc = px + 166
+    act2 += T(lc, py + 40, cfg["name"], 15, INK, True, "middle")
+    act2 += ascii_anim(lc, py + 66, 34, 17, 7.6, 8.6, 36, 5.4, t2, True)
+    act2 += T(lc, py + ph - 22, cfg["where"], 13, GREY, anchor="middle")
+    act2 += f'<line x1="{px + 334}" y1="{py + 26}" x2="{px + 334}" y2="{py + ph - 22}" stroke="{LINE}"/>'
+
+    rx_, y = px + 362, py + 40
+    secs = [("About", cfg["about"]), ("Stack", [" · ".join(cfg["stack"])]), ("Wins", cfg["wins"])]
+    for k, (head, lines) in enumerate(secs):
+        if k == 1:
+            act2 += f'<line x1="{rx_}" y1="{y - 12}" x2="{px + pw - 26}" y2="{y - 12}" stroke="{LINE}"/>'
+            y += 12
+        act2 += T(rx_, y, head, 14, INK, True)
+        y += 25
+        for ln in lines:
+            act2 += T(rx_, y, ln, 14, GREY)
+            y += 22
+        y += 14
+
+    q = cfg["prompt"]
+    by = py + ph + 20
+    act2 += f'<rect x="{px}" y="{by}" width="{pw}" height="42" rx="8" fill="none" stroke="#5a5a5a" stroke-width="1.2"/>'
+    act2 += T(px + 18, by + 26, ">", 14, INK, True)
+    act2 += T(px + 48, by + 26, f'Try "{q}"', 14, GREY)
+    cur = px + 48 + (len(q) + 6) * 14 * CW + 4
+    act2 += (f'<rect x="{cur:.0f}" y="{by + 13}" width="8" height="17" fill="{GREY}" opacity="0">'
+             f'<animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.5;0.5;1" calcMode="discrete" '
+             f'begin="{t2 + 0.6}s" dur="1.1s" repeatCount="indefinite"/></rect>')
+    act2 += T(px + 18, by + 66, cfg["hint"], 12.5, DIM)
+    b += f'<g opacity="0">{fade(t2, 0.5)}{act2}</g>'
+
+    alt = (f"A terminal. A warp through streaks of light and a large turning ASCII DNA helix, then a welcome panel "
+           f"for {cfg['name']}, {cfg['where']}. About: {' '.join(cfg['about'])} Stack: {', '.join(cfg['stack'])}. "
+           f"Wins: {' '.join(cfg['wins'])}.")
+    write_svg("hero", W, H, b, alt)
+    return alt
+
+
+# ================================================================ tile pictures
+def cover(img, w, h, crop=None):
+    if crop:
+        W0, H0 = img.size
+        img = img.crop((int(crop[0] * W0), int(crop[1] * H0), int(crop[2] * W0), int(crop[3] * H0)))
+    r = max(w / img.width, h / img.height)
+    img = img.resize((max(w, round(img.width * r)), max(h, round(img.height * r))), Image.LANCZOS)
+    l, t = (img.width - w) // 2, (img.height - h) // 2
+    return img.crop((l, t, l + w, t + h))
+
+
+def data_uri(img):
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=80, optimize=True, progressive=True)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def repo_image(repo, path):
     try:
-        return float(str(s).replace(",", "").rstrip("%"))
-    except ValueError:
-        return default
+        raw = subprocess.run(["git", "-C", repo.dir, "show", f"HEAD:{path}"], capture_output=True, check=True).stdout
+        return Image.open(io.BytesIO(raw))
+    except Exception as e:
+        warn(f"{repo.name}: image {path} not found ({e})")
+        return None
 
 
-# ================================================================ header
-def header(theme, cfg, strands):
-    W, H = W_IN + 2 * PAD, 396
-    bg = "#14202b" if theme == "light" else "#161b22"
-    X = 48
-    b = f'<rect width="{W}" height="{H}" rx="22" fill="{bg}"/>'
-    n = len(strands)
-    for k, col in enumerate(strands):
-        pts = []
-        for i in range(61):
-            t = i / 60
-            x = 540 + t * 360
-            y = 150 + 46 * math.sin(t * 5.2 + k * 1.15) * (0.55 + 0.45 * t) + (k - (n - 1) / 2) * 30 - t * 18
-            pts.append((x, y))
-        b += (f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" fill="none" stroke="{col}" '
-              f'stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"/>')
-        b += f'<circle cx="{pts[-1][0]:.1f}" cy="{pts[-1][1]:.1f}" r="6" fill="{col}"/>'
-    b += T(X, 130, cfg["name"], 76, "serif b", extra='letter-spacing="-2" style="fill:#ffffff"')
-    for i, ln in enumerate(cfg["tagline"]):
-        b += T(X, 188 + i * 36, ln, 29, "serif", extra='style="font-weight:400;fill:#d6dde5"')
-    p, _ = para_px(X, 276, cfg["intro"], 520, 15, 23, "mute")
-    b += p
-    pill = cfg["pill"]
-    pw = tw(pill, 14.5, True) + 40
-    b += f'<rect x="{X}" y="{H-62}" width="{pw:.0f}" height="34" rx="17" fill="#3bc9db"/>'
-    b += T(X + 20, H - 40, pill, 14.5, "b", extra='style="fill:#0b1b22"')
-    alt = f"{cfg['name']}. {' '.join(cfg['tagline'])} {cfg['pill']}."
-    svg("header", theme, W, H, b, ["lora600", "lora400", "inter400", "inter600"], alt,
-        {**THEMES[theme], "mute": "#9aa7b4", "body": "#9aa7b4"})
-    return alt
+def picture(t, w, h):
+    """The top part of a tile: a picture from the repo, or one drawn here."""
+    repo = t.get("_repo")
+    pic = t.get("picture") or {}
+    if pic.get("files"):  # several pictures side by side
+        ims = [repo_image(repo, f) for f in pic["files"]]
+        ims = [i for i in ims if i]
+        if ims:
+            canvas = Image.new("RGB", (w, h), "#000")
+            cw = w // len(ims)
+            for k, im in enumerate(ims):
+                canvas.paste(cover(im.convert("RGB"), cw - 4, h), (k * cw + 2, 0))
+            return f'<image x="0" y="0" width="{w}" height="{h}" href="{data_uri(canvas)}"/>'
+    if pic.get("file"):
+        im = repo_image(repo, pic["file"])
+        if im:
+            return f'<image x="0" y="0" width="{w}" height="{h}" href="{data_uri(cover(im.convert("RGB"), w, h, pic.get("crop")))}"/>'
+    kind = pic.get("draw", "blank")
+    return DRAW.get(kind, draw_blank)(w, h, t)
 
 
-def heading(name, theme, title, note):
-    c = THEMES[theme]
-    W, H = W_IN + 2 * PAD, 76
-    b = f'<rect x="0" y="12" width="40" height="5" rx="2.5" fill="{c["ink"]}"/>'
-    b += T(0, 58, title, 34, "serif b", extra='letter-spacing="-0.8"')
-    b += T(W, 58, note, 14, "mute", "end")
-    svg(name, theme, W, H, b, ["lora600", "inter400"], title, c)
+def draw_blank(w, h, t):
+    return f'<rect width="{w}" height="{h}" fill="#202020"/>'
 
 
-# ================================================================ lead panel (eCTD)
-def lead(theme, p, name):
-    c = LEAD
-    W = W_IN
-    b = ""
-    b += T(0, 18, p.get("kicker", "").upper(), 12.5, "b", extra=f'letter-spacing="1.4" style="fill:{c["accent"]}"')
-    title_lines = wrap_px(p["title"], W, 40, True)
-    y = 70
-    for ln in title_lines:
-        b += T(0, y, ln, 42, "serif b", extra='letter-spacing="-1"')
-        y += 48
-    y -= 30
-    # status pill + live meta
-    pw = tw(p["status"], 13.5, True) + 26
-    b += f'<rect x="0" y="{y}" width="{pw:.0f}" height="26" rx="13" fill="{c["accent"]}"/>'
-    b += T(13, y + 18, p["status"], 13.5, "b", extra=f'style="fill:{c["bg"]}"')
-    b += T(pw + 14, y + 18, f"Updated {p['updated']}  ·  {p['commits']:,} commits", 13, "mute")
-    y += 62
-    t, n = para_px(0, y, p["desc"], 800, 16.5, 26, "body")
-    b += t
-    y += n * 26 + 18
-    # pipeline
-    steps = p["pipeline"]
-    k = len(steps)
-    gap = 14
-    bw = (W - (k - 1) * gap) / k
-    bh = 150
-    roles = {"model": ("Model", c["model"]), "code": ("Code", c["code"]), "person": ("Person", c["person"])}
-    for i, (nm, sub, role) in enumerate(steps):
-        x = i * (bw + gap)
-        lab, col = roles[role]
-        b += f'<rect x="{x:.1f}" y="{y}" width="{bw:.1f}" height="{bh}" rx="12" fill="{c["faint"]}" stroke="{col if role != "code" else c["rule"]}" stroke-width="{1.6 if role != "code" else 1}"/>'
-        b += f'<circle cx="{x+16:.1f}" cy="{y+22}" r="4" fill="{col}"/>'
-        b += T(x + 26, y + 26, f"{i+1:02d}", 11.5, "b", extra=f'style="fill:{c["mute"]}" letter-spacing="0.6"')
-        b += T(x + 12, y + 50, nm, 17, "serif b")
-        for j, ln in enumerate(wrap_px(sub, bw - 22, 11.5)[:4]):
-            b += T(x + 12, y + 72 + j * 15, ln, 11.5, "body")
-        cw = tw(lab, 11, True) + 16
-        b += f'<rect x="{x+12:.1f}" y="{y+bh-28}" width="{cw:.0f}" height="18" rx="9" fill="{col}" fill-opacity="0.18"/>'
-        b += T(x + 20, y + bh - 15, lab, 11, "b", extra=f'style="fill:{col}"')
-        if i < k - 1:
-            ax = x + bw + 2
-            b += f'<path d="M{ax:.1f} {y+bh/2:.1f} l{gap-4:.1f} 0 m-4 -4 l4 4 l-4 4" fill="none" stroke="{c["mute"]}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>'
-    y += bh + 30
-    t, n = para_px(0, y, p["pipeline_note"], W, 13.5, 20, "mute")
-    b += t
-    y += (n - 1) * 20 + 30
-    b += f'<line x1="0" y1="{y}" x2="{W}" y2="{y}" stroke="{c["rule"]}" stroke-width="1"/>'
-    y += 22
-    # stats
-    st = p["stats"]
-    cw = W / len(st)
-    hmax = 0
-    for i, s in enumerate(st):
-        x = i * cw
-        b += T(x, y + 40, s["value"], 44, "serif b", extra=f'letter-spacing="-1" style="fill:{c["accent"]}"')
-        lines = wrap_px(s["label"], cw - 26, 13)
-        for j, ln in enumerate(lines):
-            b += T(x, y + 66 + j * 18, ln, 13, "body")
-        hmax = max(hmax, 66 + (len(lines) - 1) * 18)
-    y += hmax + 34
-    for j, ln in enumerate(wrap_px(p["built"], W, 13)):
-        b += T(0, y + j * 19, ln, 13, "mute")
-    y += (len(wrap_px(p["built"], W, 13)) - 1) * 19 + 6
-    alt = (f"{p['title']}: {p['desc']} " + " ".join(f"{s['value']} {s['label']}." for s in p["stats"]))
-    svg(name, theme, W, y, b, ["lora600", "inter400", "inter600"], alt, c, PAD, 22)
-    return alt
+def draw_signal(w, h, t):
+    """A 5G signal trace with flagged anomalies (MDT AI Copilot)."""
+    rnd = random.Random(5)
+    b = f'<rect width="{w}" height="{h}" fill="#1c1c1c"/>'
+    b += f'<rect x="24" y="22" width="{w - 48}" height="{h - 44}" rx="10" fill="#111"/>'
+    b += T(44, 52, "RSRP  dBm", 15, DIM)
+    b += T(w - 44, 52, "3 anomalies", 15, "#ff7b72", anchor="end")
+    pts, spikes = [], {23: -28, 41: 22, 52: -24}
+    n = 64
+    for i in range(n):
+        v = math.sin(i / 6.0) * 10 + rnd.uniform(-4, 4) + spikes.get(i, 0)
+        pts.append((44 + (w - 88) * i / (n - 1), h / 2 + 16 - v * 1.4))
+    b += f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" fill="none" stroke="#d0d0d0" stroke-width="2"/>'
+    for i in spikes:
+        x, y = pts[i]
+        b += f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="none" stroke="#ff7b72" stroke-width="2.5"/>'
+    return b
 
 
-# ================================================================ feature panels
-L, R = 410, W_IN
+def draw_verdicts(w, h, t):
+    """A post broken into claims, each with a sourced verdict (Misinformation AI)."""
+    b = f'<rect width="{w}" height="{h}" fill="#f4f4f2"/>'
+    rows = [("Claim 1", "False", "#d1242f", "#ffebe9"), ("Claim 2", "True", "#1a7f37", "#dafbe1"),
+            ("Claim 3", "Unverified", "#9a6700", "#fff8c5")]
+    y = 30
+    for lab, v, fg, bg in rows:
+        b += f'<rect x="28" y="{y}" width="{w - 56}" height="36" rx="8" fill="#fff" stroke="#e1e1e1"/>'
+        b += f'<rect x="44" y="{y + 14}" width="{w * 0.36:.0f}" height="8" rx="4" fill="#d6d6d6"/>'
+        cw = sans_w(v, 16, True) + 24
+        b += f'<rect x="{w - 44 - cw:.0f}" y="{y + 7}" width="{cw:.0f}" height="22" rx="11" fill="{bg}"/>'
+        b += T(w - 44 - cw / 2, y + 23, v, 16, fg, True, "middle", "s")
+        y += 46
+    return b
 
 
-def blk_dots(c, d, y):
-    b = T(L, y + 14, d["title"], 14, "b")
-    if d.get("note"):
-        b += T(R, y + 14, d["note"], 12.5, "mute", "end")
-    rows = d["rows"]
-    PX0, PX1 = 646, 826
-    gy0, gy1 = y + 30, y + 44 + len(rows) * 32
-    dec = d.get("decimals")
-
-    def pxv(v):
-        return PX0 + (max(0.5, min(1.0, v)) - 0.5) / 0.5 * (PX1 - PX0)
-
-    for v, lab in ((0.5, "0.5"), (0.75, "0.75"), (1.0, "1.0")):
-        b += f'<line x1="{pxv(v):.1f}" y1="{gy0}" x2="{pxv(v):.1f}" y2="{gy1}" stroke="{c["faint"] if v != 0.5 else c["rule"]}" stroke-width="1"/>'
-        b += T(pxv(v), gy1 + 20, lab, 11.5, "mute", "middle")
-    b += T(L, gy1 + 20, d.get("axis", ""), 12, "mute")
-    for i, r in enumerate(rows):
-        yy = gy0 + 26 + i * 32
-        v = num(r["value"])
-        ours = r.get("ours")
-        b += T(L, yy + 4.5, r["label"], 13.5, "b" if ours else "body")
-        col = c["accent"] if ours else c["ink"]
-        lo = hi = None
-        if r.get("ci"):
-            lo, hi = num(r["ci"][0]), num(r["ci"][1])
-        elif r.get("sd") and num(r["sd"]) > 0:
-            lo, hi = v - num(r["sd"]), v + num(r["sd"])
-        if lo is not None:
-            b += f'<line x1="{pxv(lo):.1f}" y1="{yy}" x2="{pxv(hi):.1f}" y2="{yy}" stroke="{col}" stroke-width="2"/>'
-            if r.get("ci"):
-                for xx in (pxv(lo), pxv(hi)):
-                    b += f'<line x1="{xx:.1f}" y1="{yy-4}" x2="{xx:.1f}" y2="{yy+4}" stroke="{col}" stroke-width="2"/>'
-        if ours:
-            b += f'<circle cx="{pxv(v):.1f}" cy="{yy}" r="5.5" fill="{col}"/>'
-        else:
-            b += f'<circle cx="{pxv(v):.1f}" cy="{yy}" r="5" fill="{c["bg"]}" stroke="{col}" stroke-width="2"/>'
-        shown = f"{v:.{dec}f}" if dec else str(r["value"])
-        b += T(R, yy + 4.5, shown, 14, "b", "end")
-    return b, gy1 + 34 - y
+DRAW = {"signal": draw_signal, "verdicts": draw_verdicts, "blank": draw_blank}
 
 
-def blk_rule(c, y):
-    return f'<line x1="{L}" y1="{y}" x2="{R}" y2="{y}" stroke="{c["rule"]}" stroke-width="1"/>', 1
+# ================================================================ tiles
+SIZES = {"wide": (846, 380, 270), "small": (422, 300, 180)}
 
 
-def blk_stats(c, d, y):
-    b, hmax = "", 0
-    items = d["items"]
-    cw = (R - L) / len(items)
-    for i, s in enumerate(items):
-        x = L + i * cw
-        b += T(x, y + 30, s["value"], 34, "serif b acc", extra='letter-spacing="-0.8"')
-        lines = wrap_px(s["label"], cw - 14, 12.5)
-        for j, ln in enumerate(lines):
-            b += T(x, y + 54 + j * 17, ln, 12.5, "body")
-        hmax = max(hmax, 54 + (len(lines) - 1) * 17)
-    return b, hmax + 8
+def star_badge(x, y, n, size):
+    s = str(n)
+    tx = x - sans_w(s, size, True)
+    r = size * 0.36
+    return (f'<path d="{STAR}" transform="translate({tx - r - 7:.1f} {y - size * 0.36:.1f}) scale({r:.1f})" fill="{INK}"/>'
+            + T(x, y, s, size, INK, True, "end", "s"))
 
 
-def blk_note(c, d, y):
-    b, h = "", 0
-    if d.get("title"):
-        b += T(L, y + 13, d["title"], 13, "b")
-        h = 20
-    t, n = para_px(L, y + h + 13, d["text"], R - L, 13, 19, "body")
-    return b + t, h + 13 + (n - 1) * 19 + 6
+def tile(t):
+    W, H, ih = SIZES[t["size"]]
+    wide = t["size"] == "wide"
+    b = f'<clipPath id="card"><rect x="4" y="4" width="{W - 8}" height="{H - 8}" rx="16"/></clipPath>'
+    b += f'<g clip-path="url(#card)"><rect width="{W}" height="{H}" fill="{TILE}"/>{picture(t, W, ih)}</g>'
+    L, R = 34, W - 34
+    ts, ss = (40, 26) if wide else (30, 21)
+    ty = ih + (50 if wide else 44)
+    b += T(L, ty, t["title"], ts, INK, True, fam="s")
+    stars = t.get("stars")
+    if stars is not None:
+        b += star_badge(R, ty, stars, ts * 0.9)
+    right = t.get("where", "")
+    sub_w = R - L - (sans_w(right, ss) + 24 if right else 0)
+    lines = wrap_sans(t["tagline"], sub_w, ss)[:2]
+    for k, ln in enumerate(lines):
+        b += T(L, ty + (40 if wide else 34) + k * (ss + 5), ln, ss, GREY, fam="s")
+    if right:
+        b += T(R, ty + (40 if wide else 34), right, ss, GREY, anchor="end", fam="s")
 
-
-def blk_progress(c, d, y):
-    done, total = int(num(d["done"])), int(num(d["total"]))
-    b = T(L, y + 14, d.get("title", "Progress"), 14, "b")
-    b += T(R, y + 14, f"{done} of {total} steps shipped", 12.5, "mute", "end")
-    ty = y + 26
-    gap = 4.4
-    sw = (R - L - (total - 1) * gap) / max(total, 1)
-    for i in range(total):
-        x = L + i * (sw + gap)
-        if i < done:
-            b += f'<rect x="{x:.1f}" y="{ty}" width="{sw:.1f}" height="10" rx="2" fill="{c["accent"]}"/>'
-        else:
-            b += f'<rect x="{x+0.75:.1f}" y="{ty+0.75}" width="{sw-1.5:.1f}" height="8.5" rx="2" fill="none" stroke="{c["rule"]}" stroke-width="1.5"/>'
-    t, n1 = para_px(L, ty + 36, d["text"], R - L, 13, 19, "body")
-    b += t
-    h = ty + 36 + n1 * 19 - y
-    if d.get("next"):
-        t, n2 = para_px(L, ty + 42 + n1 * 19, d["next"], R - L, 13, 19, "mute")
-        b += t
-        h += 6 + n2 * 19
-    return b, h - 10
-
-
-def blk_forecast(c, d, y):
-    """Illustrative ICU forecast (shape only, labelled as not real data)."""
-    X0, X1 = 446, R
-    Y0, Y1 = y + 32, y + 172
-    b = T(L, y + 14, "ICU beds in use", 14, "b")
-    b += T(X1, y + 14, "Illustrative data, not real patients", 12.5, "mute", "end")
-    vmin, vmax = 44, 86
-
-    def px(i, n):
-        return X0 + (X1 - X0) * i / (n - 1)
-
-    def py(v):
-        return Y1 - (v - vmin) / (vmax - vmin) * (Y1 - Y0)
-
-    for v in (50, 65, 80):
-        b += f'<line x1="{X0}" y1="{py(v):.1f}" x2="{X1}" y2="{py(v):.1f}" stroke="{c["faint"]}" stroke-width="1"/>'
-        b += T(X0 - 8, py(v) + 4, str(v), 11.5, "mute", "end")
-    n_past, n_fut = 31, 11
-    n = n_past + n_fut - 1
-
-    def f(i):
-        return 63 + 9 * math.sin(i * 0.5) + 3.2 * math.sin(i * 1.7 + 1) + i * 0.12
-
-    past = [(px(i, n), py(f(i))) for i in range(n_past)]
-    today_x = past[-1][0]
-    fut = [(px(n_past - 1 + j, n), py(63 + 9 * math.sin((n_past - 1 + j) * 0.5) + (n_past - 1 + j) * 0.12)) for j in range(n_fut)]
-    up = [(x, yy - (2 + j * 1.15) * (Y1 - Y0) / (vmax - vmin)) for j, (x, yy) in enumerate(fut)]
-    dn = [(x, yy + (2 + j * 1.15) * (Y1 - Y0) / (vmax - vmin)) for j, (x, yy) in enumerate(fut)]
-    poly = up + dn[::-1]
-    b += f'<polygon points="{" ".join(f"{x:.1f},{yy:.1f}" for x, yy in poly)}" fill="{c["accent"]}" fill-opacity="0.16"/>'
-    b += f'<line x1="{today_x:.1f}" y1="{Y0-8}" x2="{today_x:.1f}" y2="{Y1+6}" stroke="{c["rule"]}" stroke-width="1" stroke-dasharray="3 3"/>'
-    b += f'<polyline points="{" ".join(f"{x:.1f},{yy:.1f}" for x, yy in past)}" fill="none" stroke="{c["ink"]}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>'
-    fl = [past[-1]] + fut[1:]
-    b += f'<polyline points="{" ".join(f"{x:.1f},{yy:.1f}" for x, yy in fl)}" fill="none" stroke="{c["accent"]}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>'
-    b += f'<circle cx="{today_x:.1f}" cy="{past[-1][1]:.1f}" r="3.6" fill="{c["ink"]}"/>'
-    b += T(X0 + 14, Y1 - 10, "Actual", 12.5, "b")
-    b += T(X1, Y1 - 10, "Forecast with 80% interval", 12.5, "b acc", "end")
-    b += T(X0, Y1 + 24, "30 days ago", 12, "mute")
-    b += T(today_x, Y1 + 24, "Today", 12, "mute", "middle")
-    b += T(X1, Y1 + 24, "10 days ahead", 12, "mute", "end")
-    return b, Y1 + 30 - y
-
-
-BLOCKS = {"dots": blk_dots, "stats": blk_stats, "note": blk_note, "progress": blk_progress, "forecast": blk_forecast}
-
-
-def feature(theme, p, name):
-    c = PAL(theme, p["colour"])
-    # right column
-    b_right, y = "", 20
-    for i, d in enumerate(p["blocks"]):
-        if i:
-            if d["kind"] in ("stats", "note") and p["blocks"][i - 1]["kind"] in ("dots",):
-                r, _ = blk_rule(c, y + 4)
-                b_right += r
-                y += 26
-            else:
-                y += 24
-        part, h = BLOCKS[d["kind"]](c, d, y)
-        b_right += part
-        y += h
-    right_h = y
-    # left column
-    b = T(0, 50, p["title"], 34, "serif b", extra='letter-spacing="-0.6"')
-    pw = tw(p["status"], 13.5, True) + 26
-    b += f'<rect x="0" y="66" width="{pw:.0f}" height="26" rx="13" fill="{c["accent"]}"/>'
-    b += T(13, 84, p["status"], 13.5, "b", extra=f'style="fill:{c["bg"]}"')
-    b += T(0, 116, f"Updated {p['updated']}", 12.5, "mute")
-    t, n = para_px(0, 152, p["desc"], 350, 15, 23, "body")
-    b += t
-    built = wrap_px(p["built"], 350, 13)
-    left_h = 152 + n * 23 + 20 + len(built) * 19
-    H = max(right_h, left_h) + 4
-    y0 = H - 24 - (len(built) - 1) * 19
-    b += "".join(T(0, y0 + i * 19, ln, 13, "mute") for i, ln in enumerate(built))
-    alt = f"{p['title']} ({p['status']}): {p['desc']}"
-    svg(name, theme, W_IN, H, b + b_right, ["lora600", "inter400", "inter600"], alt, c, PAD)
-    return alt
-
-
-# ================================================================ cards, skills, recognition
-def card(theme, p, name):
-    c = PAL(theme, p["colour"])
-    W, H = 272, 270
-    b = f'<rect x="0" y="0" width="44" height="6" rx="3" fill="{c["accent"]}"/>'
-    b += T(W, 7, f"Updated {p['updated']}", 11.5, "mute", "end")
-    b += T(0, 56, p["title"], 25, "serif b", extra='letter-spacing="-0.4"')
-    t, _ = para_px(0, 92, p["desc"], W, 15.5, 23, "body")
-    b += t
-    chips = [(s.strip(), tw(s.strip(), 12.5) + 22) for s in p["stack"].split(",")]
-    rows, cur, cw = [], [], 0
-    for t_, w in chips:
-        if cw + w > W and cur:
-            rows.append(cur)
-            cur, cw = [], 0
-        cur.append((t_, w))
-        cw += w + 6
-    rows.append(cur)
-    y0 = H - 4 - len(rows) * 31
-    for r, row in enumerate(rows):
-        x = 0
-        for t_, w in row:
-            yy = y0 + r * 31
-            b += f'<rect x="{x:.0f}" y="{yy}" width="{w:.0f}" height="25" rx="12.5" fill="{c["faint"]}"/>'
-            b += T(x + 11, yy + 17, t_, 12.5, "")
-            x += w + 6
-    alt = f"{p['title']}. {p['desc']} Built with {p['stack']}."
-    svg(name, theme, W, H, b, ["lora600", "inter400"], alt, c, 22, 18)
-    return alt
-
-
-def skills(theme, items):
-    c = PAL(theme, "slate")
-    W, y, b = W_IN, 6, ""
-    for gi, (label, its) in enumerate(items):
-        if gi:
-            b += f'<rect x="0" y="{y-14}" width="{W}" height="1" fill="{c["rule"]}"/>'
-        b += T(0, y + 22, label, 20, "serif b", extra='letter-spacing="-0.2"')
-        x, row = 220, 0
-        for t in its:
-            w = tw(t, 13.5) + 26
-            if x + w > W:
-                x, row = 220, row + 1
-            yy = y + row * 38
-            b += f'<rect x="{x:.0f}" y="{yy}" width="{w:.0f}" height="30" rx="15" fill="{c["faint"]}"/>'
-            b += T(x + 12, yy + 20, t, 13.5, "")
-            x += w + 8
-        y += (row + 1) * 38 + 22
-    alt = "Skills. " + " ".join(f"{a}: {', '.join(i)}." for a, i in items)
-    svg("skills", theme, W, y - 10, b, ["lora600", "inter400"], alt, c, PAD)
-    return alt
-
-
-def recognition(theme, items):
-    W, H, g = W_IN + 2 * PAD, 190, 18
-    cw = (W - 2 * g) / 3
-    b = ""
-    for i, (key, big, org, sub) in enumerate(items):
-        c = PAL(theme, key)
-        x = i * (cw + g)
-        b += f'<rect x="{x:.1f}" y="0" width="{cw:.1f}" height="{H}" rx="20" fill="{c["bg"]}"/>'
-        b += f'<rect x="{x+28:.1f}" y="28" width="44" height="6" rx="3" fill="{c["accent"]}"/>'
-        b += T(x + 28, 98, big, 46, "serif b", extra=f'letter-spacing="-1" style="fill:{c["accent"]}"')
-        b += T(x + 28, 138, org, 16, "b", extra=f'style="fill:{c["ink"]}"')
-        b += T(x + 28, 160, sub, 13.5, "", extra=f'style="fill:{c["body"]}"')
-    alt = "Recognition. " + " ".join(f"{o}: {bg}, {s}." for _, bg, o, s in items)
-    svg("recognition", theme, W, H, b, ["lora600", "inter400", "inter600"], alt, THEMES[theme])
+    alt = f"{t['title']}: {t['tagline']}" + (f" {stars} star{'s' if stars != 1 else ''}." if stars is not None else "")
+    attrs = f' data-stars="{stars}"' if stars is not None else ""
+    write_svg("tile-" + t["key"], W, H, b, alt, attrs)
     return alt
 
 
 # ================================================================ README
-def pic(name, alt, width="100%", href=None):
-    a = esc(alt, {'"': "&quot;"})
-    tag = (f'<picture><source media="(prefers-color-scheme: dark)" srcset="assets/{name}-dark.svg">'
-           f'<img src="assets/{name}-light.svg" alt="{a}" width="{width}"></picture>')
-    return f'<a href="{href}">{tag}</a>' if href else tag
-
-
-def links_line(links):
-    return " &nbsp;·&nbsp; ".join(f"[{t}]({u})" for t, u in links)
-
-
-WORDS = {1: "One", 2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six"}
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--offline", action="store_true", help="use .cache/ without fetching")
     args = ap.parse_args()
     cfg = yaml.safe_load(open(os.path.join(ROOT, "showcase.yml"), encoding="utf-8"))
     os.makedirs(OUT, exist_ok=True)
+    prev = last_stars()
     for f in glob.glob(os.path.join(OUT, "*.svg")):
         os.remove(f)
 
-    projects = [load_project(e, cfg["owner"], args.offline) for e in cfg["projects"]]
-    leads = [p for p in projects if p["layout"] == "lead"]
-    feats = [p for p in projects if p["layout"] == "feature"]
-    cards = [p for p in projects if p["layout"] == "card"]
-    strands = [LEAD["accent"]] * len(leads) + [STRAND[p["colour"]] for p in feats]
+    tiles = []
+    for e in cfg["projects"]:
+        p = load_project(e, cfg["owner"], args.offline)
+        p["_repo"] = Repo(cfg["owner"], p["repo"], offline=True)
+        p["key"] = p["repo"].lower()
+        s = fetch_stars(cfg["owner"], p["repo"], args.offline)
+        p["stars"] = s if s is not None else prev.get(p["key"], 0)
+        tiles.append(p)
 
-    alts = {}
-    sec = cfg["sections"]
-    n_sel = len(leads) + len(feats)
-    for th in THEMES:
-        alts["header"] = header(th, cfg, strands)
-        heading("h-selected", th, sec["selected"][0], f"{WORDS[n_sel]} {sec['selected'][1][0].lower()}{sec['selected'][1][1:]}" if n_sel in WORDS else sec["selected"][1])
-        heading("h-also", th, *sec["also"])
-        heading("h-skills", th, *sec["skills"])
-        heading("h-recog", th, *sec["recognition"])
-        for p in leads:
-            alts[p["repo"]] = lead(th, p, "p-" + p["repo"].lower())
-        for p in feats:
-            alts[p["repo"]] = feature(th, p, "p-" + p["repo"].lower())
-        for p in cards:
-            alts[p["repo"]] = card(th, p, "c-" + p["repo"].lower())
-        alts["skills"] = skills(th, cfg["skills"])
-        alts["recognition"] = recognition(th, cfg["recognition"])
+    hero_alt = hero(cfg)
 
+    def img(t):
+        alt = esc(tile(t), {'"': "&quot;"})
+        w = 423 if t["size"] == "wide" else 211
+        return f'<a href="{t.get("url")}"><img src="assets/tile-{t["key"]}.svg" width="{w}" alt="{alt}"></a>'
+
+    links = " &nbsp;·&nbsp; ".join(f'<a href="{u}">{esc(n)}</a>' for n, u in cfg["links"])
     md = ["<!-- Generated by tools/build.py from showcase.yml. Edit showcase.yml, not this file. -->", "",
-          pic("header", alts["header"]), "", links_line(cfg["links"]), "",
-          pic("h-selected", sec["selected"][0]), ""]
-    for p in leads + feats:
-        md += [pic("p-" + p["repo"].lower(), alts[p["repo"]], href=p["url"]), ""]
-        if p.get("links"):
-            md += [links_line(p["links"]), ""]
-    md += [pic("h-also", sec["also"][0]), ""]
-    md += ["\n".join(pic("c-" + p["repo"].lower(), alts[p["repo"]], "32%", p["url"]) for p in cards), ""]
-    md += [pic("h-skills", sec["skills"][0]), "", pic("skills", alts["skills"]), "",
-           pic("h-recog", sec["recognition"][0]), "", pic("recognition", alts["recognition"]), ""]
+          f'<img src="assets/hero.svg" width="100%" alt="{esc(hero_alt, {chr(34): "&quot;"})}">', "",
+          f'<p align="center">{links}</p>', "",
+          f'<p align="center">{"".join(img(t) for t in tiles)}</p>', ""]
     with open(os.path.join(ROOT, "README.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(md))
 
-    print(f"built {len(os.listdir(OUT))} assets for {len(projects)} projects; {len(WARNINGS)} warning(s)")
+    print(f"built {len(os.listdir(OUT))} assets for {len(tiles)} projects; {len(WARNINGS)} warning(s)")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:

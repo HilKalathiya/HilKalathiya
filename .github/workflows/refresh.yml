@@ -31,6 +31,8 @@ jobs:
           cache-dependency-path: tools/requirements.txt
       - run: pip install -r tools/requirements.txt
       - run: python tools/build.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # live star counts
       - name: Commit if the profile changed
         run: |
           git add -A README.md assets

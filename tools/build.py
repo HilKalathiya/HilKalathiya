@@ -316,7 +316,7 @@ def helix_points(turns=1.5, R=0.95, rt=0.24, rr=0.09, phase=2.3, rungs=10, H=3.4
 _PTS = []
 
 
-def helix_frame(theta, cols, rows, tilt=0.45, aspect=0.55):
+def helix_frame(theta, cols, rows, tilt=0.45, aspect=0.55, zoom=1.0):
     if not _PTS:
         _PTS.extend(helix_points())
     ct, st, cz, sz = math.cos(theta), math.sin(theta), math.cos(tilt), math.sin(tilt)
@@ -325,7 +325,7 @@ def helix_frame(theta, cols, rows, tilt=0.45, aspect=0.55):
     lx, ly, lz = lx / ll, ly / ll, lz / ll
     zb = [[-1e9] * cols for _ in range(rows)]
     out = [[" "] * cols for _ in range(rows)]
-    sc = rows / 4.2
+    sc = rows / 4.2 * zoom
     for x, y, z, nx, ny, nz in _PTS:
         x1, z1 = x * ct + z * st, -x * st + z * ct
         nx1, nz1 = nx * ct + nz * st, -nx * st + nz * ct
@@ -339,12 +339,12 @@ def helix_frame(theta, cols, rows, tilt=0.45, aspect=0.55):
     return ["".join(r).rstrip() for r in out]
 
 
-def ascii_anim(cx, top, cols, rows, size, lh, n, dur, begin, loop, fill=INK):
+def ascii_anim(cx, top, cols, rows, size, lh, n, dur, begin, loop, fill=INK, zoom=1.0):
     """Frames of the turning helix, each shown in its own time slot."""
     x0 = cx - cols * size * CW / 2
     g = ""
     for i in range(n):
-        lines = helix_frame(2 * math.pi * i / n * (1 if loop else 0.75), cols, rows)
+        lines = helix_frame(2 * math.pi * i / n * (1 if loop else 0.75), cols, rows, zoom=zoom)
         body = "".join(f'<text x="{x0:.1f}" y="{top + r * lh:.1f}" font-size="{size}" xml:space="preserve">{esc(ln)}</text>'
                        for r, ln in enumerate(lines) if ln.strip())
         vals = ";".join("inline" if k == i else "none" for k in range(n)) + ("" if loop else ";none")
@@ -401,7 +401,7 @@ def hero(cfg):
 
     lc = px + 166
     act2 += T(lc, py + 40, cfg["name"], 15, INK, True, "middle")
-    act2 += ascii_anim(lc, py + 66, 34, 17, 7.6, 8.6, 36, 5.4, t2, True)
+    act2 += ascii_anim(lc, py + 62, 46, 20, 9, 9.6, 36, 5.4, t2, True, fill=INK, zoom=1.25)
     act2 += T(lc, py + ph - 22, cfg["where"], 13, GREY, anchor="middle")
     act2 += f'<line x1="{px + 334}" y1="{py + 26}" x2="{px + 334}" y2="{py + ph - 22}" stroke="{LINE}"/>'
 
@@ -437,21 +437,324 @@ def hero(cfg):
     return alt
 
 
-# ================================================================ tile pictures
-def cover(img, w, h, crop=None):
-    if crop:
-        W0, H0 = img.size
-        img = img.crop((int(crop[0] * W0), int(crop[1] * H0), int(crop[2] * W0), int(crop[3] * H0)))
-    r = max(w / img.width, h / img.height)
-    img = img.resize((max(w, round(img.width * r)), max(h, round(img.height * r))), Image.LANCZOS)
-    l, t = (img.width - w) // 2, (img.height - h) // 2
-    return img.crop((l, t, l + w, t + h))
+# ================================================================ tile art
+# Every tile picture is drawn here as animated ASCII in one palette, so the
+# grid reads as one piece of work: dark panel, grey type, one accent.
+ACC = "#ff6b35"
+G = {0: "#262626", 1: "#3d3d3d", 2: "#5e5e5e", 3: "#8a8a8a", 4: "#bdbdbd", 5: "#ececec", "a": ACC}
+FS, CWP, LH = 20, 12.0, 23.0
 
 
-def data_uri(img):
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, "JPEG", quality=80, optimize=True, progressive=True)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+def set_font(fs, lh):
+    global FS, CWP, LH
+    FS, CWP, LH = fs, fs * 0.6, lh
+
+
+class Canvas:
+    def __init__(self, cols, rows):
+        self.cols, self.rows = cols, rows
+        self.g = [[None] * cols for _ in range(rows)]
+
+    def put(self, x, y, text, col=3):
+        if not 0 <= y < self.rows:
+            return self
+        for i, ch in enumerate(str(text)):
+            if 0 <= x + i < self.cols:
+                self.g[y][x + i] = None if ch == " " else (ch, col)
+        return self
+
+    def svg(self, x0, y0, bold_acc=True, fs=None, lh=None):
+        fs, lh = fs or FS, lh or LH
+        cw = fs * 0.6
+        out = ""
+        for r, row in enumerate(self.g):
+            spans, c = "", 0
+            while c < self.cols:
+                if row[c] is None:
+                    c += 1
+                    continue
+                col, run, j = row[c][1], "", c
+                while j < self.cols and (row[j] is None or row[j][1] == col):
+                    run += row[j][0] if row[j] else " "
+                    j += 1
+                run = run.rstrip()
+                if not run:
+                    c += 1
+                    continue
+                w = ' font-weight="700"' if col == "a" and bold_acc else ""
+                spans += f'<tspan x="{x0 + c * cw:.1f}" fill="{G[col]}"{w}>{esc(run)}</tspan>'
+                c += max(1, len(run))
+            if spans:
+                out += f'<text y="{y0 + r * lh:.1f}" font-size="{fs}">{spans}</text>'
+        return out
+
+
+def window(D, on, off, fade_s=0.25):
+    """opacity animation: visible from `on` to `off` seconds of a D-second loop."""
+    pts = [(0, 0)]
+    for t, v in [(on - fade_s, 0), (on, 1), (off, 1), (off + fade_s, 0)]:
+        t = min(max(t, 0), D)
+        if t > pts[-1][0] or (t == pts[-1][0] and v != pts[-1][1] and t > 0):
+            pts.append((t, v))
+    if pts[-1][0] < D:
+        pts.append((D, pts[-1][1]))
+    if on <= 0:
+        pts[0] = (0, 1)
+    kt = ";".join(f"{t / D:.4f}" for t, _ in pts)
+    vs = ";".join(str(v) for _, v in pts)
+    return f'<animate attributeName="opacity" values="{vs}" keyTimes="{kt}" dur="{D}s" repeatCount="indefinite"/>'
+
+
+def layer(canvas, x0, y0, anim=""):
+    return f'<g opacity="{0 if anim else 1}">{anim}{canvas.svg(x0, y0)}</g>' if anim else canvas.svg(x0, y0)
+
+
+def image_ascii(im, cols, rows, gamma=1.0):
+    from PIL import ImageOps
+    g = im.convert("L").resize((cols, rows), Image.LANCZOS)
+    mask = g.point(lambda v: 255 if v > 18 else 0)
+    g = ImageOps.equalize(g, mask=mask)
+    ramp = " .:-=+*#%@"
+    cv = Canvas(cols, rows)
+    for y in range(rows):
+        for x in range(cols):
+            v = (g.getpixel((x, y)) / 255) ** gamma
+            if v < 0.08:
+                continue
+            k = min(len(ramp) - 1, max(1, int(v * len(ramp))))
+            cv.g[y][x] = (ramp[k], min(5, 1 + int(v * 5)))
+    return cv
+
+
+def plot(cv, ys, top, h, x0=0, ch="•", col=4, joins=True):
+    """Plot a series (0..1, one value per column) into rows top..top+h-1."""
+    prev = None
+    for i, v in enumerate(ys):
+        r = top + int(round((1 - v) * (h - 1)))
+        if joins and prev is not None and abs(r - prev) > 1:
+            for rr in range(min(r, prev) + 1, max(r, prev)):
+                cv.put(x0 + i, rr, "│", 1 if col != "a" else "a")
+        c = ch if not isinstance(col, str) else ch
+        cv.put(x0 + i, r, c, col)
+        prev = r
+
+
+# ---------------------------------------------------------------- per project
+def bar(cv, x, y, w, frac):
+    n = max(0, min(w, round(frac * w)))
+    cv.put(x, y, "█" * n, "a").put(x + n, y, "░" * (w - n), 0)
+
+
+def art_crohn(t, cols, rows, x0, y0):
+    """Real capsule frames from the repo, drawn as ASCII, with a scan line."""
+    repo, a = t["_repo"], t["art"]
+    ifs, ilh = 7, 7.4
+    pw = 17                               # results panel, in columns
+    gap = 14
+    fh = min((rows - 1) * LH - 10, (cols * CWP - pw * CWP - 30 - 2 * gap) / 3)
+    fr = int(fh / ilh)
+    fc = int(fh / (ifs * 0.6))
+    b = ""
+    top = y0 - 15
+    for k, (path, label) in enumerate(a["frames"]):
+        im = repo_image(repo, path)
+        fx = x0 + k * (fh + gap)
+        if im is not None:
+            b += image_ascii(im, fc, fr, gamma=1.5).svg(fx, top + ilh, fs=ifs, lh=ilh)
+        lesion = label != "normal"
+        lab = Canvas(14, 1).put(0, 0, ("● " if lesion else "○ ") + label, "a" if lesion else 3)
+        b += lab.svg(fx, y0 + (rows - 1) * LH)
+    sx0, sx1 = x0, x0 + 3 * (fh + gap) - gap
+    b += (f'<rect x="0" y="{top}" width="3" height="{fh:.0f}" fill="{ACC}">'
+          f'<animate attributeName="x" values="{sx0:.0f};{sx1:.0f}" dur="3.6s" repeatCount="indefinite"/></rect>')
+    b += (f'<rect x="0" y="{top}" width="60" height="{fh:.0f}" fill="{ACC}" opacity="0.12">'
+          f'<animate attributeName="x" values="{sx0 - 60:.0f};{sx1 - 60:.0f}" dur="3.6s" repeatCount="indefinite"/></rect>')
+    px = cols - pw
+    w = pw
+    cv = Canvas(w, rows)
+    y = 0
+    for r in a["results"]:
+        v = str(r["value"])
+        cv.put(0, y, r["label"], 3).put(w - len(v), y, v, 5)
+        bar(cv, 0, y + 1, w, num(r.get("frac") or v))
+        y += 3
+    return b + cv.svg(x0 + px * CWP, y0)
+
+
+def art_ectd(t, cols, rows, x0, y0):
+    """The draft's placeholders turn into numbers, each lit up in the fact store."""
+    a = t["art"]
+    D, b = 9.0, ""
+    left = 38
+    head = Canvas(cols, 2).put(0, 0, a["section"], 5).put(left + 2, 0, "fact store", 5)
+    b += head.svg(x0, y0)
+    n = len(a["doc"])
+    facts = Canvas(cols - left - 2, rows)
+    for i, (draft, filled, fact) in enumerate(a["doc"]):
+        on = 0.8 + i * (6.0 / n)
+        y = 2 + i * 1.5
+        dc, x = Canvas(left, 1), 0
+        for part in re.split(r"(\{\{[^}]+\}\})", draft):
+            dc.put(x, 0, part, 2 if part.startswith("{{") else 4)
+            x += len(part)
+        fc, x = Canvas(left, 1), 0
+        for part in re.split(r"(\[[^\]]+\])", filled):
+            s = part.strip("[]") if part.startswith("[") else part
+            fc.put(x, 0, s, "a" if part.startswith("[") else 4)
+            x += len(s)
+        b += layer(dc, x0, y0 + y * LH, window(D, 0, on))
+        b += layer(fc, x0, y0 + y * LH, window(D, on, D - 0.4))
+        fl = Canvas(cols - left - 2, 1).put(0, 0, fact, 2)
+        b += fl.svg(x0 + (left + 2) * CWP, y0 + y * LH)
+        hl = Canvas(cols - left - 2, 1).put(0, 0, fact, "a")
+        b += layer(hl, x0 + (left + 2) * CWP, y0 + y * LH, window(D, on - 0.1, on + 1.0, 0.2))
+        # a link from the number to its fact
+        lk = f'<line x1="{x0 + (left - 1) * CWP:.0f}" y1="{y0 + y * LH - 6:.0f}" x2="{x0 + (left + 1.6) * CWP:.0f}" y2="{y0 + y * LH - 6:.0f}" stroke="{ACC}" stroke-width="2"/>'
+        b += f'<g opacity="0">{window(D, on, on + 1.0, 0.2)}{lk}</g>'
+    b += f'<line x1="{x0 + (left + 0.8) * CWP:.0f}" y1="{y0 + 1.0 * LH:.0f}" x2="{x0 + (left + 0.8) * CWP:.0f}" y2="{y0 + (rows - 2.2) * LH:.0f}" stroke="#262626"/>'
+    foot = Canvas(cols, 1).put(0, 0, a["footer"], 3)
+    b += foot.svg(x0, y0 + (rows - 1) * LH)
+    return b
+
+
+def art_hospital(t, cols, rows, x0, y0):
+    rnd = random.Random(11)
+    D, b = 6.0, ""
+    base = Canvas(cols, rows)
+    wards = [("ICU", 0.92), ("HDU", 0.81), ("Med", 0.74), ("Surg", 0.62), ("Paeds", 0.45)]
+    nb, flips = cols - 11, []
+    for i, (w, occ) in enumerate(wards):
+        icu = i == 0
+        base.put(0, i, w, 5 if icu else 3)
+        cells = [k < round(occ * nb) for k in range(nb)]
+        rnd.shuffle(cells)
+        for k, c in enumerate(cells):
+            base.put(6 + k, i, "█" if c else "░", ("a" if icu else 4) if c else 0)
+        base.put(cols - 4, i, f"{round(occ * 100)}%".rjust(4), "a" if icu else 3)
+        k = rnd.randrange(nb)
+        flips.append((6 + k, i, not cells[k], icu))
+    b += base.svg(x0, y0)
+    for j, (x, y, c, icu) in enumerate(flips):
+        cv = Canvas(cols, rows).put(x, y, "█" if c else "░", ("a" if icu else 4) if c else 0)
+        on = 0.4 + j * (D - 1.2) / len(flips)
+        cover = f'<rect x="{x0 + x * CWP:.1f}" y="{y0 + (y - 1) * LH + 6:.1f}" width="{CWP:.1f}" height="{LH}" fill="#0b0b0b"/>'
+        b += f'<g opacity="0">{window(D, on, on + 1.4, 0.1)}{cover}{cv.svg(x0, y0)}</g>'
+    sp = Canvas(cols, rows)
+    sp.put(0, rows - 2, "ICU demand · next 48 h", 3)
+    blocks = "▁▂▃▄▅▆▇"
+    hist = [0.3 + 0.2 * math.sin(i / 3) + 0.06 * rnd.random() for i in range(18)]
+    fc = [hist[-1] + 0.035 * i + 0.06 * math.sin(i / 2) for i in range(1, cols - 17)]
+    for i, v in enumerate(hist + fc):
+        sp.put(i, rows - 1, blocks[max(0, min(6, int(v * 7)))], 3 if i < len(hist) else "a")
+    return b + sp.svg(x0, y0)
+
+
+def art_openenv(t, cols, rows, x0, y0):
+    a = t["art"]
+    D, b = 7.0, ""
+    base = Canvas(cols, rows)
+    base.put(0, 0, "age", 2).put(5, 0, "city", 2).put(16, 0, "income", 2)
+    data = [(("34", None), ("Surat", None), ("41,200", None)),
+            (("NaN", "29"), ("Surat", None), ("38,900", None)),
+            (("27", None), ("surat ", "Surat"), ("1e9", "52,300")),
+            (("-1", "41"), ("Rajkot", None), ("45,100", None))]
+    xs, fixes = [0, 5, 16], []
+    for i, row in enumerate(data):
+        y = 1 + i
+        for (v, fix), x in zip(row, xs):
+            base.put(x, y, v, "a" if fix else 4)
+            if fix:
+                fixes.append((x, y, v, fix))
+    b += base.svg(x0, y0)
+    for j, (x, y, old, new) in enumerate(fixes):
+        on = 0.8 + j * 1.1
+        cover = f'<rect x="{x0 + x * CWP - 1:.1f}" y="{y0 + (y - 1) * LH + 6:.1f}" width="{len(old) * CWP + 2:.1f}" height="{LH}" fill="#0b0b0b"/>'
+        cv = Canvas(cols, rows).put(x, y, new, 5)
+        b += f'<g opacity="0">{window(D, on, D - 0.3)}{cover}{cv.svg(x0, y0)}</g>'
+        cur = Canvas(cols, rows).put(x + len(old) + (0 if x == 16 else 1), y, "←", "a")
+        b += layer(cur, x0, y0, window(D, on - 0.5, on, 0.1))
+    sc = str(a["score"])
+    tail = Canvas(cols, rows)
+    tail.put(0, rows - 2, "PPO agent · hardest task", 3)
+    tail.put(0, rows - 1, "score", 3).put(cols - len(sc), rows - 1, sc, 5)
+    bar(tail, 6, rows - 1, cols - len(sc) - 7, num(sc))
+    return b + tail.svg(x0, y0)
+
+
+def art_mdt(t, cols, rows, x0, y0):
+    rnd = random.Random(5)
+    D = 9.0
+    head = Canvas(cols, 1).put(0, 0, "RSRP · cell 4821", 3).put(cols - 6, 0, "● live", "a")
+    n, h = cols * 2, rows - 2
+    ys, spikes = [], []
+    for i in range(n):
+        v = 0.62 + 0.16 * math.sin(i / 4.0) + rnd.uniform(-0.07, 0.07)
+        if i % 21 == 14:
+            v = 0.0
+            spikes.append(i)
+        ys.append(max(0.0, min(1.0, v)))
+    wave = Canvas(n, h)
+    plot(wave, ys, 0, h, ch="•", col=4)
+    for i in spikes:
+        wave.put(i, h - 1, "●", "a")
+    W = cols * CWP
+    clip = f'<clipPath id="wv"><rect x="{x0}" y="{y0 + 4:.0f}" width="{W:.0f}" height="{h * LH + 6:.0f}"/></clipPath>'
+    scroll = (f'<g clip-path="url(#wv)"><g><animateTransform attributeName="transform" type="translate" '
+              f'values="{x0:.1f} {y0 + LH:.1f};{x0 - W:.1f} {y0 + LH:.1f}" dur="{D}s" repeatCount="indefinite"/>'
+              f'{wave.svg(0, 0)}</g></g>')
+    foot = Canvas(cols, 1).put(0, 0, "●", "a").put(2, 0, "drop flagged · 0.4 s", 3)
+    return clip + head.svg(x0, y0) + scroll + foot.svg(x0, y0 + (rows - 1) * LH)
+
+
+def art_misinfo(t, cols, rows, x0, y0):
+    D, b = 8.0, ""
+    base = Canvas(cols, rows)
+    base.put(0, 0, "“Hot water every hour", 5).put(0, 1, " cures the flu.”", 5)
+    b += base.svg(x0, y0)
+    claims = [("cures the flu", "FALSE", "a"), ("hourly dose works", "FALSE", "a"), ("flu is a virus", "TRUE", 4)]
+    for i, (c, v, col) in enumerate(claims):
+        y = 3 + i
+        on = 1.0 + i * 1.6
+        b += Canvas(cols, rows).put(0, y, c, 3).svg(x0, y0)
+        b += layer(Canvas(cols, rows).put(cols - 3, y, "···", 2), x0, y0, window(D, 0, on))
+        b += layer(Canvas(cols, rows).put(cols - len(v), y, v, col), x0, y0, window(D, on, D - 0.3))
+    src = Canvas(cols, rows).put(0, rows - 1, "6 sources · who.int", 2)
+    return b + layer(src, x0, y0, window(D, 5.8, D - 0.3))
+
+
+def art_senso(t, cols, rows, x0, y0):
+    D = 3.0
+    beat = [0.45] * 3 + [0.55, 0.6, 0.5, 0.45, 0.35, 1.0, 0.0, 0.45, 0.45, 0.6, 0.66, 0.55, 0.45, 0.45]
+    ys = (beat * 3)[:cols]
+    h = rows - 3
+    ecg = Canvas(cols, h)
+    plot(ecg, ys, 0, h, ch="•", col="a")
+    W = cols * CWP
+    clip = (f'<clipPath id="ecg"><rect x="{x0 - 2}" y="{y0 + 4:.0f}" height="{h * LH + 6:.0f}" width="0">'
+            f'<animate attributeName="width" values="0;{W + 4:.0f};{W + 4:.0f}" keyTimes="0;0.85;1" dur="{D}s" repeatCount="indefinite"/>'
+            f'</rect></clipPath>')
+    head = Canvas(cols, 1).put(0, 0, "bed 7 · gown 03", 3).put(cols - 6, 0, "● live", "a")
+    vit = Canvas(cols, 1).put(0, 0, "HR", 2).put(3, 0, "78", 5).put(7, 0, "SpO2", 2).put(12, 0, "98%", 5).put(17, 0, "36.8°C", 5)
+    alert = Canvas(cols, 1).put(0, 0, "fall → SMS to nurse", "a")
+    return (clip + head.svg(x0, y0) + f'<g clip-path="url(#ecg)">{ecg.svg(x0, y0 + LH)}</g>'
+            + vit.svg(x0, y0 + (rows - 2) * LH)
+            + layer(alert, x0, y0 + (rows - 1) * LH, window(6.0, 2.5, 5.6, 0.15)))
+
+
+ARTS = {"crohn": art_crohn, "ectd": art_ectd, "hospital": art_hospital, "openenv": art_openenv,
+        "mdt": art_mdt, "misinfo": art_misinfo, "senso": art_senso}
+
+
+# ================================================================ tiles
+SIZES = {"wide": (846, 400, 290), "small": (422, 340, 226)}
+
+
+def star_badge(x, y, n, size):
+    s = str(n)
+    tx = x - sans_w(s, size, True)
+    r = size * 0.36
+    return (f'<path d="{STAR}" transform="translate({tx - r - 7:.1f} {y - size * 0.36:.1f}) scale({r:.1f})" fill="{INK}"/>'
+            + T(x, y, s, size, INK, True, "end", "s"))
 
 
 def repo_image(repo, path):
@@ -463,105 +766,43 @@ def repo_image(repo, path):
         return None
 
 
-def picture(t, w, h):
-    """The top part of a tile: a picture from the repo, or one drawn here."""
-    repo = t.get("_repo")
-    pic = t.get("picture") or {}
-    if pic.get("files"):  # several pictures side by side
-        ims = [repo_image(repo, f) for f in pic["files"]]
-        ims = [i for i in ims if i]
-        if ims:
-            canvas = Image.new("RGB", (w, h), "#000")
-            cw = w // len(ims)
-            for k, im in enumerate(ims):
-                canvas.paste(cover(im.convert("RGB"), cw - 4, h), (k * cw + 2, 0))
-            return f'<image x="0" y="0" width="{w}" height="{h}" href="{data_uri(canvas)}"/>'
-    if pic.get("file"):
-        im = repo_image(repo, pic["file"])
-        if im:
-            return f'<image x="0" y="0" width="{w}" height="{h}" href="{data_uri(cover(im.convert("RGB"), w, h, pic.get("crop")))}"/>'
-    kind = pic.get("draw", "blank")
-    return DRAW.get(kind, draw_blank)(w, h, t)
-
-
-def draw_blank(w, h, t):
-    return f'<rect width="{w}" height="{h}" fill="#202020"/>'
-
-
-def draw_signal(w, h, t):
-    """A 5G signal trace with flagged anomalies (MDT AI Copilot)."""
-    rnd = random.Random(5)
-    b = f'<rect width="{w}" height="{h}" fill="#1c1c1c"/>'
-    b += f'<rect x="24" y="22" width="{w - 48}" height="{h - 44}" rx="10" fill="#111"/>'
-    b += T(44, 52, "RSRP  dBm", 15, DIM)
-    b += T(w - 44, 52, "3 anomalies", 15, "#ff7b72", anchor="end")
-    pts, spikes = [], {23: -28, 41: 22, 52: -24}
-    n = 64
-    for i in range(n):
-        v = math.sin(i / 6.0) * 10 + rnd.uniform(-4, 4) + spikes.get(i, 0)
-        pts.append((44 + (w - 88) * i / (n - 1), h / 2 + 16 - v * 1.4))
-    b += f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" fill="none" stroke="#d0d0d0" stroke-width="2"/>'
-    for i in spikes:
-        x, y = pts[i]
-        b += f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="none" stroke="#ff7b72" stroke-width="2.5"/>'
-    return b
-
-
-def draw_verdicts(w, h, t):
-    """A post broken into claims, each with a sourced verdict (Misinformation AI)."""
-    b = f'<rect width="{w}" height="{h}" fill="#f4f4f2"/>'
-    rows = [("Claim 1", "False", "#d1242f", "#ffebe9"), ("Claim 2", "True", "#1a7f37", "#dafbe1"),
-            ("Claim 3", "Unverified", "#9a6700", "#fff8c5")]
-    y = 30
-    for lab, v, fg, bg in rows:
-        b += f'<rect x="28" y="{y}" width="{w - 56}" height="36" rx="8" fill="#fff" stroke="#e1e1e1"/>'
-        b += f'<rect x="44" y="{y + 14}" width="{w * 0.36:.0f}" height="8" rx="4" fill="#d6d6d6"/>'
-        cw = sans_w(v, 16, True) + 24
-        b += f'<rect x="{w - 44 - cw:.0f}" y="{y + 7}" width="{cw:.0f}" height="22" rx="11" fill="{bg}"/>'
-        b += T(w - 44 - cw / 2, y + 23, v, 16, fg, True, "middle", "s")
-        y += 46
-    return b
-
-
-DRAW = {"signal": draw_signal, "verdicts": draw_verdicts, "blank": draw_blank}
-
-
-# ================================================================ tiles
-SIZES = {"wide": (846, 380, 270), "small": (422, 300, 180)}
-
-
-def star_badge(x, y, n, size):
-    s = str(n)
-    tx = x - sans_w(s, size, True)
-    r = size * 0.36
-    return (f'<path d="{STAR}" transform="translate({tx - r - 7:.1f} {y - size * 0.36:.1f}) scale({r:.1f})" fill="{INK}"/>'
-            + T(x, y, s, size, INK, True, "end", "s"))
-
-
 def tile(t):
     W, H, ih = SIZES[t["size"]]
     wide = t["size"] == "wide"
     b = f'<clipPath id="card"><rect x="4" y="4" width="{W - 8}" height="{H - 8}" rx="16"/></clipPath>'
-    b += f'<g clip-path="url(#card)"><rect width="{W}" height="{H}" fill="{TILE}"/>{picture(t, W, ih)}</g>'
-    L, R = 34, W - 34
-    ts, ss = (40, 26) if wide else (30, 21)
-    ty = ih + (50 if wide else 44)
+    b += f'<g clip-path="url(#card)"><rect width="{W}" height="{H}" fill="{TILE}"/>'
+    b += f'<rect width="{W}" height="{ih}" fill="#0b0b0b"/><line x1="0" y1="{ih}" x2="{W}" y2="{ih}" stroke="#232323"/>'
+    set_font(20, 23.0)
+    pad = 28 if wide else 22
+    cols = int((W - 2 * pad) / CWP)
+    rows = int((ih - 2 * pad + 8) / LH)
+    b += ARTS[t["art"]["kind"]](t, cols, rows, pad, pad + 16)
+    b += "</g>"
+    b += f'<rect x="4.5" y="4.5" width="{W - 9}" height="{H - 9}" rx="16" fill="none" stroke="#262626"/>'
+    L, R = 30, W - 30
+    ts, ss = (34, 22) if wide else (27, 19)
+    ty = ih + (52 if wide else 46)
     b += T(L, ty, t["title"], ts, INK, True, fam="s")
     stars = t.get("stars")
     if stars is not None:
-        b += star_badge(R, ty, stars, ts * 0.9)
+        b += star_badge(R, ty, stars, ts * 0.8)
     right = t.get("where", "")
     sub_w = R - L - (sans_w(right, ss) + 24 if right else 0)
     lines = wrap_sans(t["tagline"], sub_w, ss)[:2]
     for k, ln in enumerate(lines):
-        b += T(L, ty + (40 if wide else 34) + k * (ss + 5), ln, ss, GREY, fam="s")
+        b += T(L, ty + (36 if wide else 32) + k * (ss + 6), ln, ss, GREY, fam="s")
     if right:
-        b += T(R, ty + (40 if wide else 34), right, ss, GREY, anchor="end", fam="s")
+        b += T(R, ty + (36 if wide else 32), right, ss, DIM, anchor="end", fam="s")
 
     alt = f"{t['title']}: {t['tagline']}" + (f" {stars} star{'s' if stars != 1 else ''}." if stars is not None else "")
     attrs = f' data-stars="{stars}"' if stars is not None else ""
     write_svg("tile-" + t["key"], W, H, b, alt, attrs)
     return alt
+
+
+def num(s, default=0.0):
+    m = re.search(r"-?\d+(?:\.\d+)?", str(s).replace(",", ""))
+    return float(m.group()) if m else default
 
 
 # ================================================================ README
@@ -588,7 +829,7 @@ def main():
 
     def img(t):
         alt = esc(tile(t), {'"': "&quot;"})
-        w = 423 if t["size"] == "wide" else 211
+        w = "50%" if t["size"] == "wide" else "25%"
         return f'<a href="{t.get("url")}"><img src="assets/tile-{t["key"]}.svg" width="{w}" alt="{alt}"></a>'
 
     links = " &nbsp;·&nbsp; ".join(f'<a href="{u}">{esc(n)}</a>' for n, u in cfg["links"])

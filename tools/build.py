@@ -548,44 +548,43 @@ def bar(cv, x, y, w, frac):
 def art_crohn(t, cols, rows, x0, y0):
     """Real capsule frames from the repo, drawn as ASCII, with a scan line."""
     repo, a = t["_repo"], t["art"]
-    ifs, ilh = 7, 7.4
-    pw = 17                               # results panel, in columns
-    gap = 14
-    fh = min((rows - 1) * LH - 10, (cols * CWP - pw * CWP - 30 - 2 * gap) / 3)
-    fr = int(fh / ilh)
-    fc = int(fh / (ifs * 0.6))
+    gap = 2 * CWP
+    fw = (cols * CWP - 2 * gap) / 3
+    fh = min(fw, (rows - 4) * LH - 6)
+    fw = fh
+    span = 3 * fw + 2 * gap
+    sx = x0 + (cols * CWP - span) / 2
+    top = y0 - FS * 0.85
+    ifs = max(4.0, fh / 26 / 1.05)
+    ilh = ifs * 1.05
+    fr, fc = int(fh / ilh), int(fw / (ifs * 0.6))
     b = ""
-    top = y0 - 15
     for k, (path, label) in enumerate(a["frames"]):
         im = repo_image(repo, path)
-        fx = x0 + k * (fh + gap)
+        fx = sx + k * (fw + gap)
         if im is not None:
             b += image_ascii(im, fc, fr, gamma=1.5).svg(fx, top + ilh, fs=ifs, lh=ilh)
         lesion = label != "normal"
-        lab = Canvas(14, 1).put(0, 0, ("● " if lesion else "○ ") + label, "a" if lesion else 3)
-        b += lab.svg(fx, y0 + (rows - 1) * LH)
-    sx0, sx1 = x0, x0 + 3 * (fh + gap) - gap
-    b += (f'<rect x="0" y="{top}" width="3" height="{fh:.0f}" fill="{ACC}">'
-          f'<animate attributeName="x" values="{sx0:.0f};{sx1:.0f}" dur="3.6s" repeatCount="indefinite"/></rect>')
-    b += (f'<rect x="0" y="{top}" width="60" height="{fh:.0f}" fill="{ACC}" opacity="0.12">'
-          f'<animate attributeName="x" values="{sx0 - 60:.0f};{sx1 - 60:.0f}" dur="3.6s" repeatCount="indefinite"/></rect>')
-    px = cols - pw
-    w = pw
-    cv = Canvas(w, rows)
-    y = 0
-    for r in a["results"]:
+        b += Canvas(14, 1).put(0, 0, ("● " if lesion else "○ ") + label, "a" if lesion else 3).svg(fx, top + fh + LH)
+    b += (f'<rect x="0" y="{top:.0f}" width="3" height="{fh:.0f}" fill="{ACC}">'
+          f'<animate attributeName="x" values="{sx:.0f};{sx + span:.0f}" dur="3.6s" repeatCount="indefinite"/></rect>')
+    b += (f'<rect x="0" y="{top:.0f}" width="70" height="{fh:.0f}" fill="{ACC}" opacity="0.12">'
+          f'<animate attributeName="x" values="{sx - 70:.0f};{sx + span - 70:.0f}" dur="3.6s" repeatCount="indefinite"/></rect>')
+    cw3 = cols // 3
+    cv = Canvas(cols, 2)
+    for k, r in enumerate(a["results"]):
         v = str(r["value"])
-        cv.put(0, y, r["label"], 3).put(w - len(v), y, v, 5)
-        bar(cv, 0, y + 1, w, num(r.get("frac") or v))
-        y += 3
-    return b + cv.svg(x0 + px * CWP, y0)
+        x = k * cw3
+        cv.put(x, 0, r["label"], 3).put(x + cw3 - 2 - len(v), 0, v, 5)
+        bar(cv, x, 1, cw3 - 2, num(r.get("frac") or v))
+    return b + cv.svg(x0, y0 + (rows - 2) * LH)
 
 
 def art_ectd(t, cols, rows, x0, y0):
     """The draft's placeholders turn into numbers, each lit up in the fact store."""
     a = t["art"]
     D, b = 9.0, ""
-    left = 38
+    left = cols - 19
     head = Canvas(cols, 2).put(0, 0, a["section"], 5).put(left + 2, 0, "fact store", 5)
     b += head.svg(x0, y0)
     n = len(a["doc"])
@@ -805,6 +804,141 @@ def num(s, default=0.0):
     return float(m.group()) if m else default
 
 
+# ================================================================ hero: a giant ASCII name
+def name_bitmap(text, cols):
+    f = ImageFont.truetype(os.path.join(FONTS, "Inter-600.otf"), 400)
+    l, t, r, btm = f.getbbox(text)
+    im = Image.new("L", (r - l + 40, btm - t + 40), 0)
+    from PIL import ImageDraw
+    ImageDraw.Draw(im).text((20 - l, 20 - t), text, font=f, fill=255)
+    rows = round(cols * im.height / im.width / 0.55)
+    return im.resize((cols, rows), Image.LANCZOS), rows
+
+
+def hero(cfg):
+    W, H = 1000, 560
+    b = f'<rect width="{W}" height="{H}" rx="16" fill="{BG}"/>'
+    for i in range(3):
+        b += f'<circle cx="{26 + i * 18}" cy="24" r="5.5" fill="#3d3d3d"/>'
+    b += T(W / 2, 29, f"~/{cfg['owner']}", 13, DIM, anchor="middle")
+    b += f'<line x1="0" y1="48" x2="{W}" y2="48" stroke="#202020"/>'
+    b += T(40, 92, "$", 18, ACC, True) + T(62, 92, "whoami", 18, GREY)
+
+    cols = 118
+    bm, rows = name_bitmap(cfg["name"].upper(), cols)
+    fs = (W - 80) / (cols * 0.6)
+    lh = fs * 1.0
+    ramp = " .:-=+*#%@"
+    final = Canvas(cols, rows)
+    for y in range(rows):
+        for x in range(cols):
+            v = bm.getpixel((x, y)) / 255
+            if v > 0.12:
+                ch = "█" if v > 0.75 else "▓" if v > 0.5 else "▒" if v > 0.3 else "░"
+                final.g[y][x] = (ch, 5 if y < rows * 0.55 else 4)
+    top = 128
+    rnd = random.Random(7)
+    junk = "!<>-_/[]{}=+*^?#%01"
+    steps, D0 = 7, 1.6
+    for k in range(steps):
+        cv = Canvas(cols, rows)
+        for y in range(rows):
+            for x in range(cols):
+                c = final.g[y][x]
+                if c is None:
+                    continue
+                cv.g[y][x] = c if rnd.random() < k / steps else (rnd.choice(junk), 2 if rnd.random() < 0.8 else "a")
+        on, off = k * D0 / steps, (k + 1) * D0 / steps
+        vals = "inline;none"
+        b += (f'<g display="none"><set attributeName="display" to="inline" begin="{on:.2f}s"/>'
+              f'<set attributeName="display" to="none" begin="{off:.2f}s"/>{cv.svg(40, top, bold_acc=False, fs=fs, lh=lh)}</g>')
+    b += (f'<g opacity="0"><set attributeName="opacity" to="1" begin="{D0:.2f}s"/>'
+          f'{final.svg(40, top, fs=fs, lh=lh)}</g>')
+    # an orange light sweeping across the name, forever
+    glow = Canvas(cols, rows)
+    for y in range(rows):
+        for x in range(cols):
+            if final.g[y][x]:
+                glow.g[y][x] = (final.g[y][x][0], "a")
+    bw = 140
+    b += (f'<clipPath id="sweep"><rect x="{-bw}" y="{top - fs}" width="{bw}" height="{rows * lh + fs}">'
+          f'<animate attributeName="x" values="{-bw};{W};{W}" keyTimes="0;0.55;1" begin="{D0 + 0.3:.1f}s" dur="5s" '
+          f'repeatCount="indefinite"/></rect></clipPath>')
+    b += f'<g clip-path="url(#sweep)">{glow.svg(40, top, bold_acc=False, fs=fs, lh=lh)}</g>'
+
+    y = top + rows * lh + 34
+    after = f'<g opacity="0">{fade(D0 + 0.1, 0.6)}'
+    after += T(40, y, cfg["line"], 19, GREY)
+    y += 40
+    x = 40
+    for i, (txt, hot) in enumerate(cfg["chips"]):
+        w = len(txt) * 16 * 0.6 + 32
+        after += (f'<rect x="{x:.0f}" y="{y}" width="{w:.0f}" height="42" rx="8" fill="{"#1d120d" if hot else "none"}" '
+                  f'stroke="{ACC if hot else "#333"}" stroke-width="1.3"/>')
+        after += T(x + 16, y + 27, txt, 16, ACC if hot else INK, hot)
+        x += w + 12
+    after += "</g>"
+    b += after
+    alt = (f"{cfg['name']}, written in large ASCII letters that decode into place. {cfg['line']}. "
+           + " ".join(f"{c}." for c, _ in cfg["chips"]))
+    write_svg("hero", W, H, b, alt)
+    return alt
+
+
+# ================================================================ project cards: big stat, big art
+CARD_W, CARD_H = 1000, 420
+NATIVE = {"ectd": (52, 10), "crohn": (48, 13), "hospital": (31, 8), "openenv": (31, 8),
+          "mdt": (31, 8), "misinfo": (31, 8), "senso": (31, 8)}
+
+
+def card(t, idx):
+    W, H = CARD_W, CARD_H
+    flip = idx % 2 == 1
+    b = f'<rect x="1" y="1" width="{W - 2}" height="{H - 2}" rx="18" fill="{TILE}" stroke="#262626"/>'
+    ax, aw = (40, 520) if flip else (W - 560, 520)
+    ay, ah = 40, H - 80
+    b += f'<rect x="{ax}" y="{ay}" width="{aw}" height="{ah}" rx="12" fill="#0b0b0b" stroke="#1f1f1f"/>'
+    kind = t["art"]["kind"]
+    cols, rows = NATIVE[kind]
+    pad = 26
+    fs = min((aw - 2 * pad) / (cols * 0.6), (ah - 2 * pad) / (rows * 1.18))
+    set_font(fs, fs * 1.18)
+    ox = ax + (aw - cols * CWP) / 2
+    oy = ay + (ah - rows * LH) / 2 + fs * 0.85
+    b += f'<clipPath id="art"><rect x="{ax}" y="{ay}" width="{aw}" height="{ah}" rx="12"/></clipPath>'
+    b += f'<g clip-path="url(#art)">{ARTS[kind](t, cols, rows, ox, oy)}</g>'
+
+    lx = 560 + 40 if flip else 48
+    lw = 360
+    b += T(lx, 82, f"{idx + 1:02d}  ·  {t['kicker']}", 14, DIM)
+    y = 132
+    tsz = min(42, 42 * lw / sans_w(t["title"], 42, True))
+    b += T(lx, y, t["title"], round(tsz, 1), INK, True, fam="s")
+    y += 46
+    y += 2
+    for ln in wrap_sans(t["tagline"], lw, 18)[:3]:
+        b += T(lx, y, ln, 18, GREY, fam="s")
+        y += 26
+    big = str(t["stat"]["value"])
+    lab_lines = wrap_sans(t["stat"]["label"], lw, 16)[:2]
+    room = (H - 52 - len(lab_lines) * 22) - (y + 4)
+    bs = max(56, min(84, room, int(84 * lw / max(1, sans_w(big, 84, True)))))
+    sy = H - 54 - len(lab_lines) * 22
+    b += T(lx - 3, sy, big, bs, ACC, True, fam="s", extra=' letter-spacing="-2"')
+    for k, ln in enumerate(lab_lines):
+        b += T(lx, sy + 28 + k * 22, ln, 16, GREY, fam="s")
+    stars = t.get("stars")
+    foot = t.get("where", "")
+    b += T(lx, H - 30, foot, 14, DIM)
+    if stars is not None:
+        b += star_badge(lx + lw, H - 30, stars, 18)
+    alt = (f"{t['title']}: {t['tagline']} {big} {t['stat']['label']}."
+           + (f" {stars} star{'s' if stars != 1 else ''}." if stars is not None else ""))
+    attrs = f' data-stars="{stars}"' if stars is not None else ""
+    write_svg("tile-" + t["key"], W, H, b, alt, attrs)
+    return alt
+
+
 # ================================================================ README
 def main():
     ap = argparse.ArgumentParser()
@@ -827,16 +961,15 @@ def main():
 
     hero_alt = hero(cfg)
 
-    def img(t):
-        alt = esc(tile(t), {'"': "&quot;"})
-        w = "50%" if t["size"] == "wide" else "25%"
-        return f'<a href="{t.get("url")}"><img src="assets/tile-{t["key"]}.svg" width="{w}" alt="{alt}"></a>'
+    def img(t, i):
+        alt = esc(card(t, i), {'"': "&quot;"})
+        return f'<a href="{t.get("url")}"><img src="assets/tile-{t["key"]}.svg" width="100%" alt="{alt}"></a>'
 
     links = " &nbsp;·&nbsp; ".join(f'<a href="{u}">{esc(n)}</a>' for n, u in cfg["links"])
     md = ["<!-- Generated by tools/build.py from showcase.yml. Edit showcase.yml, not this file. -->", "",
           f'<img src="assets/hero.svg" width="100%" alt="{esc(hero_alt, {chr(34): "&quot;"})}">', "",
           f'<p align="center">{links}</p>', "",
-          f'<p align="center">{"".join(img(t) for t in tiles)}</p>', ""]
+          *[x for i, t in enumerate(tiles) for x in (img(t, i), "")]]
     with open(os.path.join(ROOT, "README.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(md))
 

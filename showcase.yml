@@ -38,8 +38,10 @@ about:
 stack: [Python, PyTorch, FastAPI, LangGraph, PostgreSQL, Next.js]
 wins:
   - Smart India Hackathon · Top 25 · 2024 and 2025
-prompt: grade this capsule video for Crohn's lesions
-hint: "/projects to see what I've built"
+line: ML for healthcare and data systems · B.Tech ICT, PDEU '27
+chips:
+  - ["Smart India Hackathon · Top 25 · 2024 + 2025", false]
+  - ["open to ML internships 2026–27", true]
 
 links:
   - [Portfolio, "https://potfolio-three-coral.vercel.app/"]
@@ -51,8 +53,12 @@ projects:
   - repo: eCTD-Compilation-Audit-Platform
     size: wide
     title: eCTD Audit Platform
-    tagline: The AI writes the words. Code owns every number.
-    where: Python
+    kicker: AI for drug regulation
+    tagline: Drafts and audits drug-approval dossiers. The model writes the words, never a number.
+    where: Python · PostgreSQL · Neo4j · Gemma
+    stat:
+      value: {$match: 'numbers (\d+) == placements', file: STATE.md, format: "{:,}", fallback: "3,589"}
+      label: numbers in one generated section, each traced back to its source
     art:
       kind: ectd
       section: "3.2.P.5.4 draft"
@@ -61,7 +67,7 @@ projects:
         - ["across {{n.batches}} batches.", "across [3] batches.", "3     ← lims"]
         - ["Max impurity {{imp.max}}", "Max impurity [0.12 %]", "0.12 % ← p.31"]
         - ["vs limit {{imp.limit}}.", "vs limit [0.50 %].", "0.50 % ← spec"]
-      footer: ["the model writes words · code checks ",
+      footer: ["code checks ",
                {$match: 'numbers (\d+) == placements', file: STATE.md, format: "{:,}", fallback: "3,589"},
                " numbers · ",
                {$count: '^\s*def test_', glob: 'tests/test_*.py', format: "{:,}", fallback: "643"}, " tests"]
@@ -69,8 +75,12 @@ projects:
   - repo: Crohn-Disease-Early-Prediction
     size: wide
     title: CrohnSight
-    tagline: Finds and grades Crohn's lesions in capsule endoscopy.
-    where: PyTorch
+    kicker: medical imaging
+    tagline: Finds and grades Crohn's lesions in capsule-endoscopy video and runs offline on a CPU.
+    where: PyTorch · ONNX · FastAPI · Next.js
+    stat:
+      value: {$match: 'Lesion vs normal AUROC \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.992"}
+      label: lesion-detection AUROC, cross-validated on CrohnIPI
     art:
       kind: crohn
       frames:
@@ -89,31 +99,50 @@ projects:
   - repo: HospitalOps-AI
     size: small
     title: HospitalOps AI
-    tagline: Live beds, ICU forecasts, surge plans.
+    kicker: hospital operations
+    tagline: Live bed capacity, admission and ICU forecasts, and a MILP optimizer that plans surge beds.
+    where: FastAPI · React · MongoDB · MLflow
+    stat:
+      value: [{$count: '^\|\s*\d+\.\d+\s*\|.*✅', file: README.md, fallback: "17"}, "/", {$count: '^\|\s*\d+\.\d+\s*\|', file: README.md, fallback: "19"}]
+      label: build steps shipped, counted from the repo
     art: {kind: hospital}
 
   - repo: open-env-nuclei
     size: small
     title: OpenEnv
-    tagline: An RL agent that cleans dirty tables.
+    kicker: reinforcement learning
+    tagline: An agent cleans a dirty table one action at a time and is graded against a hidden clean copy.
+    where: Stable-Baselines3 · FastAPI · HF Spaces
     art:
       kind: openenv
       score: {$cell: '^rl-ppo', col: 3, pick: 0, file: README.md, fallback: "0.967"}
+    stat:
+      value: {$cell: '^rl-ppo', col: 3, pick: 0, file: README.md, fallback: "0.967"}
+      label: PPO score on the hardest task, level with a hand-written expert
 
   - repo: MDT-AI-Copilot
     size: small
     title: MDT Copilot
-    tagline: Anomaly alerts on live 5G data.
+    kicker: telecom data
+    tagline: Anomaly detection, forecasting and a plain-English assistant over 5G drive-test data.
+    where: LangGraph · scikit-learn · Chroma
+    stat: {value: 5G, label: measurement data, explained in plain English}
     art: {kind: mdt}
 
   - repo: misinformation_ai_hil
     size: small
     title: Misinfo AI
-    tagline: Agents fact-check a post, claim by claim.
+    kicker: AI agents
+    tagline: Two AI agents research a post on the web and return a sourced verdict on each claim.
+    where: CrewAI · Gemini · FastAPI · Next.js
+    stat: {value: "2 agents", label: research every claim, then cite their sources}
     art: {kind: misinfo}
 
   - repo: IoT-Workshop-hackethon
     size: small
     title: Senso Gown
-    tagline: A hospital gown that streams vitals.
+    kicker: hardware · hackathon
+    tagline: A hospital gown with sensors that streams vitals to a live dashboard.
+    where: ESP8266 · MySQL · Twilio
+    stat: {value: SMS, label: alert to staff the moment vitals go wrong}
     art: {kind: senso}

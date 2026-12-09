@@ -24,10 +24,9 @@
 # repository with any of the project keys below, and it overrides what is here.
 #
 # Tiles: `size: wide` is twice as wide as `size: small`; two wide tiles or
-# four small ones fill a row. `picture` is the image on top of a tile:
-#   file: path/in/the/repo.png  (crop: [left, top, right, bottom] as fractions)
-#   files: [a.jpg, b.jpg, c.jpg]  pictures side by side
-#   draw: signal | verdicts       drawn by tools/build.py
+# four small ones fill a row. `art` is the animated ASCII picture on top of a
+# tile, drawn by tools/build.py (kind: ectd, crohn, hospital, openenv, mdt,
+# misinfo, senso). Every tile shares one palette: grey type, one orange accent.
 
 owner: HilKalathiya
 name: Hil Kalathiya
@@ -39,8 +38,10 @@ about:
 stack: [Python, PyTorch, FastAPI, LangGraph, PostgreSQL, Next.js]
 wins:
   - Smart India Hackathon · Top 25 · 2024 and 2025
-prompt: grade this capsule video for Crohn's lesions
-hint: "/projects to see what I've built"
+line: ML for healthcare and data systems · B.Tech ICT, PDEU '27
+chips:
+  - ["Smart India Hackathon · Top 25 · 2024 + 2025", false]
+  - ["open to ML internships 2026–27", true]
 
 links:
   - [Portfolio, "https://potfolio-three-coral.vercel.app/"]
@@ -52,46 +53,96 @@ projects:
   - repo: eCTD-Compilation-Audit-Platform
     size: wide
     title: eCTD Audit Platform
-    tagline: AI that drafts drug dossiers, never the numbers
-    where: Python
-    picture: {file: "Claude outputs/1_cover.png", crop: [0, 0.12, 1, 0.76]}
+    kicker: AI for drug regulation
+    tagline: Drafts and audits drug-approval dossiers. The model writes the words, never a number.
+    where: Python · PostgreSQL · Neo4j · Gemma
+    stat:
+      value: {$match: 'numbers (\d+) == placements', file: STATE.md, format: "{:,}", fallback: "3,589"}
+      label: numbers in one generated section, each traced back to its source
+    art:
+      kind: ectd
+      section: "3.2.P.5.4 draft"
+      doc:
+        - ["Assay {{assay.min}}–{{assay.max}}", "Assay [98.6]–[101.2 %]", "98.6 % ← p.14"]
+        - ["across {{n.batches}} batches.", "across [3] batches.", "3     ← lims"]
+        - ["Max impurity {{imp.max}}", "Max impurity [0.12 %]", "0.12 % ← p.31"]
+        - ["vs limit {{imp.limit}}.", "vs limit [0.50 %].", "0.50 % ← spec"]
+      footer: ["code checks ",
+               {$match: 'numbers (\d+) == placements', file: STATE.md, format: "{:,}", fallback: "3,589"},
+               " numbers · ",
+               {$count: '^\s*def test_', glob: 'tests/test_*.py', format: "{:,}", fallback: "643"}, " tests"]
 
   - repo: Crohn-Disease-Early-Prediction
     size: wide
     title: CrohnSight
-    tagline: ["Crohn's lesions in capsule video, AUROC ",
-              {$match: 'Lesion vs normal AUROC \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.992"}]
-    where: PyTorch
-    picture:
-      files: [app/samples/capsule/kvasir_ulcer_48492.jpg, app/samples/capsule/kvasir_erythema_35617.jpg,
-              app/samples/capsule/kvasir_erosion_28920.jpg]
+    kicker: medical imaging
+    tagline: Finds and grades Crohn's lesions in capsule-endoscopy video and runs offline on a CPU.
+    where: PyTorch · ONNX · FastAPI · Next.js
+    stat:
+      value: {$match: 'Lesion vs normal AUROC \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.992"}
+      label: lesion-detection AUROC, cross-validated on CrohnIPI
+    art:
+      kind: crohn
+      frames:
+        - [app/samples/capsule/kvasir_normal_16535.jpg, normal]
+        - [app/samples/capsule/kvasir_erythema_35617.jpg, erythema]
+        - [app/samples/capsule/kvasir_ulcer_48492.jpg, ulcer]
+      results:
+        - label: AUROC
+          value: {$match: 'Lesion vs normal AUROC \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.992"}
+        - label: accuracy
+          frac: "0.967"
+          value: {$match: 'accuracy \(cross-fitted threshold\) \| \*\*([\d.]+%)\*\*', file: README.md, fallback: "96.7%"}
+        - label: kappa
+          value: {$match: 'quadratic weighted kappa \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.94"}
 
   - repo: HospitalOps-AI
     size: small
     title: HospitalOps AI
-    tagline: Bed capacity and ICU forecasts
-    picture: {file: design-reference/hospitalops_craft_v2/overview.png, crop: [0.12, 0.0, 0.8, 0.42]}
+    kicker: hospital operations
+    tagline: Live bed capacity, admission and ICU forecasts, and a MILP optimizer that plans surge beds.
+    where: FastAPI · React · MongoDB · MLflow
+    stat:
+      value: [{$count: '^\|\s*\d+\.\d+\s*\|.*✅', file: README.md, fallback: "17"}, "/", {$count: '^\|\s*\d+\.\d+\s*\|', file: README.md, fallback: "19"}]
+      label: build steps shipped, counted from the repo
+    art: {kind: hospital}
 
   - repo: open-env-nuclei
     size: small
     title: OpenEnv
-    tagline: An RL agent that cleans dirty tables
-    picture: {file: docs/benchmarks/scores.png, crop: [0.08, 0.1, 0.98, 0.72]}
+    kicker: reinforcement learning
+    tagline: An agent cleans a dirty table one action at a time and is graded against a hidden clean copy.
+    where: Stable-Baselines3 · FastAPI · HF Spaces
+    art:
+      kind: openenv
+      score: {$cell: '^rl-ppo', col: 3, pick: 0, file: README.md, fallback: "0.967"}
+    stat:
+      value: {$cell: '^rl-ppo', col: 3, pick: 0, file: README.md, fallback: "0.967"}
+      label: PPO score on the hardest task, level with a hand-written expert
 
   - repo: MDT-AI-Copilot
     size: small
     title: MDT Copilot
-    tagline: Anomaly alerts on 5G data
-    picture: {draw: signal}
+    kicker: telecom data
+    tagline: Anomaly detection, forecasting and a plain-English assistant over 5G drive-test data.
+    where: LangGraph · scikit-learn · Chroma
+    stat: {value: 5G, label: measurement data, explained in plain English}
+    art: {kind: mdt}
 
   - repo: misinformation_ai_hil
     size: small
     title: Misinfo AI
-    tagline: Fact-checks a post, claim by claim
-    picture: {draw: verdicts}
+    kicker: AI agents
+    tagline: Two AI agents research a post on the web and return a sourced verdict on each claim.
+    where: CrewAI · Gemini · FastAPI · Next.js
+    stat: {value: "2 agents", label: research every claim, then cite their sources}
+    art: {kind: misinfo}
 
   - repo: IoT-Workshop-hackethon
     size: small
     title: Senso Gown
-    tagline: A hospital gown that streams vitals
-    picture: {file: docs/prototype-sensors.jpg}
+    kicker: hardware · hackathon
+    tagline: A hospital gown with sensors that streams vitals to a live dashboard.
+    where: ESP8266 · MySQL · Twilio
+    stat: {value: SMS, label: alert to staff the moment vitals go wrong}
+    art: {kind: senso}

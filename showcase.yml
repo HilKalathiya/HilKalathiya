@@ -1,47 +1,31 @@
 # What the profile shows, and where each value comes from.
 #
-# tools/build.py turns this file into assets/*.svg and README.md. The SVGs are
-# plain committed files, so the profile looks the same whether or not the
-# refresh workflow (.github/workflows/refresh.yml) has run recently. When the
-# workflow runs, it re-reads the live values below and commits only on change.
+# tools/build.py turns this file into assets/*.svg and README.md: an animated
+# neural-network hero (each project's `input` on the left, its title on the
+# right, a signal travelling between them) and one card per project. The SVGs
+# are committed, so the page looks complete whether or not the refresh
+# workflow (.github/workflows/refresh.yml) has run recently.
 #
 # Values written as plain text stay as written. Values written as a "$" binding
 # are read fresh from the project's repository on every build:
 #
-#   {$git: updated}                      date of the latest commit, e.g. "21 Nov 2026"
+#   {$git: updated}                      date of the latest commit
 #   {$git: commits}                      number of commits
 #   {$match: 'regex', file: README.md}   first regex group found in that file
 #   {$count: 'regex', file: README.md}   how many lines match
 #   {$count: 'regex', glob: 'tests/test_*.py'}   matches across many files
 #   {$cell: 'row label regex', col: 3, file: README.md, pick: 0}
-#                                        nth number inside a Markdown table cell
 #
-# Each binding may carry `fallback:` (used, with a warning, if the text is no
-# longer found) and `format: "{:,}"` for numbers. Star counts are read from the
-# GitHub API on every build; the last known count is kept if the API is down.
+# Each binding may carry `fallback:` and `format: "{:,}"`. Star counts come
+# from the GitHub API; the last known count is kept if it can't be read.
+# A project repo can override its card with its own `.github/showcase.yml`.
 #
-# A project can also own its tile: put a `.github/showcase.yml` in that
-# repository with any of the project keys below, and it overrides what is here.
-#
-# Tiles: `size: wide` is twice as wide as `size: small`; two wide tiles or
-# four small ones fill a row. `art` is the animated ASCII picture on top of a
-# tile, drawn by tools/build.py (kind: ectd, crohn, hospital, openenv, mdt,
-# misinfo, senso). Every tile shares one palette: grey type, one orange accent.
+# colour: blue, pink, teal, violet, amber, orange, green or white.
 
 owner: HilKalathiya
 name: Hil Kalathiya
-where: Gandhinagar, India
-about:
-  - B.Tech ICT at PDEU, class of 2027.
-  - Machine learning for healthcare and data systems.
-  - Looking for ML internships, 2026–27.
-stack: [Python, PyTorch, FastAPI, LangGraph, PostgreSQL, Next.js]
-wins:
-  - Smart India Hackathon · Top 25 · 2024 and 2025
-line: ML for healthcare and data systems · B.Tech ICT, PDEU '27
-chips:
-  - ["Smart India Hackathon · Top 25 · 2024 + 2025", false]
-  - ["open to ML internships 2026–27", true]
+headline: ["I teach machines to read", "medicine and messy data."]
+sub: "B.Tech ICT at PDEU, class of 2027 · open to ML internships, 2026–27"
 
 links:
   - [Portfolio, "https://potfolio-three-coral.vercel.app/"]
@@ -51,53 +35,30 @@ links:
 projects:
 
   - repo: eCTD-Compilation-Audit-Platform
-    size: wide
+    colour: blue
+    input: lab PDFs
     title: eCTD Audit Platform
     kicker: AI for drug regulation
-    tagline: Drafts and audits drug-approval dossiers. The model writes the words, never a number.
+    tagline: Drafts and audits drug-approval dossiers. The model writes the words; code owns every number.
     where: Python · PostgreSQL · Neo4j · Gemma
     stat:
       value: {$match: 'numbers (\d+) == placements', file: STATE.md, format: "{:,}", fallback: "3,589"}
-      label: numbers in one generated section, each traced back to its source
-    art:
-      kind: ectd
-      section: "3.2.P.5.4 draft"
-      doc:
-        - ["Assay {{assay.min}}–{{assay.max}}", "Assay [98.6]–[101.2 %]", "98.6 % ← p.14"]
-        - ["across {{n.batches}} batches.", "across [3] batches.", "3     ← lims"]
-        - ["Max impurity {{imp.max}}", "Max impurity [0.12 %]", "0.12 % ← p.31"]
-        - ["vs limit {{imp.limit}}.", "vs limit [0.50 %].", "0.50 % ← spec"]
-      footer: ["code checks ",
-               {$match: 'numbers (\d+) == placements', file: STATE.md, format: "{:,}", fallback: "3,589"},
-               " numbers · ",
-               {$count: '^\s*def test_', glob: 'tests/test_*.py', format: "{:,}", fallback: "643"}, " tests"]
+      label: numbers in a generated section, each traced to its source
 
   - repo: Crohn-Disease-Early-Prediction
-    size: wide
+    colour: pink
+    input: capsule video
     title: CrohnSight
     kicker: medical imaging
-    tagline: Finds and grades Crohn's lesions in capsule-endoscopy video and runs offline on a CPU.
+    tagline: Finds and grades Crohn's lesions in capsule-endoscopy video, and runs offline on a CPU.
     where: PyTorch · ONNX · FastAPI · Next.js
     stat:
       value: {$match: 'Lesion vs normal AUROC \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.992"}
-      label: lesion-detection AUROC, cross-validated on CrohnIPI
-    art:
-      kind: crohn
-      frames:
-        - [app/samples/capsule/kvasir_normal_16535.jpg, normal]
-        - [app/samples/capsule/kvasir_erythema_35617.jpg, erythema]
-        - [app/samples/capsule/kvasir_ulcer_48492.jpg, ulcer]
-      results:
-        - label: AUROC
-          value: {$match: 'Lesion vs normal AUROC \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.992"}
-        - label: accuracy
-          frac: "0.967"
-          value: {$match: 'accuracy \(cross-fitted threshold\) \| \*\*([\d.]+%)\*\*', file: README.md, fallback: "96.7%"}
-        - label: kappa
-          value: {$match: 'quadratic weighted kappa \| \*\*([\d.]+)\*\*', file: README.md, fallback: "0.94"}
+      label: lesion-detection AUROC, cross-validated
 
   - repo: HospitalOps-AI
-    size: small
+    colour: teal
+    input: bed census
     title: HospitalOps AI
     kicker: hospital operations
     tagline: Live bed capacity, admission and ICU forecasts, and a MILP optimizer that plans surge beds.
@@ -105,44 +66,53 @@ projects:
     stat:
       value: [{$count: '^\|\s*\d+\.\d+\s*\|.*✅', file: README.md, fallback: "17"}, "/", {$count: '^\|\s*\d+\.\d+\s*\|', file: README.md, fallback: "19"}]
       label: build steps shipped, counted from the repo
-    art: {kind: hospital}
 
   - repo: open-env-nuclei
-    size: small
+    colour: violet
+    input: dirty tables
     title: OpenEnv
     kicker: reinforcement learning
-    tagline: An agent cleans a dirty table one action at a time and is graded against a hidden clean copy.
+    tagline: An agent cleans a dirty table one action at a time, graded against a hidden clean copy.
     where: Stable-Baselines3 · FastAPI · HF Spaces
-    art:
-      kind: openenv
-      score: {$cell: '^rl-ppo', col: 3, pick: 0, file: README.md, fallback: "0.967"}
     stat:
       value: {$cell: '^rl-ppo', col: 3, pick: 0, file: README.md, fallback: "0.967"}
-      label: PPO score on the hardest task, level with a hand-written expert
+      label: PPO score on the hardest task, level with the expert
 
   - repo: MDT-AI-Copilot
-    size: small
+    colour: amber
+    input: 5G logs
     title: MDT Copilot
     kicker: telecom data
     tagline: Anomaly detection, forecasting and a plain-English assistant over 5G drive-test data.
     where: LangGraph · scikit-learn · Chroma
-    stat: {value: 5G, label: measurement data, explained in plain English}
-    art: {kind: mdt}
+    stat: {value: 5G, label: measurement data explained in plain English}
 
   - repo: misinformation_ai_hil
-    size: small
+    colour: orange
+    input: social posts
     title: Misinfo AI
     kicker: AI agents
-    tagline: Two AI agents research a post on the web and return a sourced verdict on each claim.
+    tagline: Two AI agents research a post on the web and return a sourced verdict on every claim.
     where: CrewAI · Gemini · FastAPI · Next.js
-    stat: {value: "2 agents", label: research every claim, then cite their sources}
-    art: {kind: misinfo}
+    stat: {value: "2", label: agents research each claim and cite sources}
 
   - repo: IoT-Workshop-hackethon
-    size: small
+    colour: green
+    input: body sensors
     title: Senso Gown
     kicker: hardware · hackathon
     tagline: A hospital gown with sensors that streams vitals to a live dashboard.
     where: ESP8266 · MySQL · Twilio
     stat: {value: SMS, label: alert to staff the moment vitals go wrong}
-    art: {kind: senso}
+
+# Cards that are not repositories, shown after the projects.
+extra:
+  - id: recognition
+    colour: white
+    title: Recognition
+    kicker: competitions
+    tagline: Also NPTEL Elite in Deep Learning, and ISRO-IIRS certified in AI and ML.
+    where: Smart India Hackathon
+    url: "https://www.linkedin.com/in/hil-kalathiya-47679331b"
+    cta: LinkedIn
+    stat: {value: Top 25, label: in Smart India Hackathon, 2024 and again in 2025}
